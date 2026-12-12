@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The annotated tag object is needed for --notes-from-tag.
+          # Read the annotated tag and find the previous release for the comparison link.
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
@@ -38,6 +38,21 @@ jobs:
             exit 1
           fi
           echo "VERSION=${version}" >> "$GITHUB_ENV"
+      - name: Prepare release notes from the annotated tag
+        run: |
+          if [ "$(git cat-file -t "$GITHUB_REF")" != tag ]; then
+            echo "::error::Release notes require an annotated tag."
+            exit 1
+          fi
+          notes="$RUNNER_TEMP/release-notes.md"
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::The release tag has no notes."
+            exit 1
+          fi
+          previous="$(git describe --abbrev=0 --match 'v[0-9]*.*.*' "$GITHUB_REF^")"
+          printf '\n[Full Changelog (%s to %s)](%s/%s/compare/%s...%s)\n' \
+            "$previous" "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$previous" "$GITHUB_REF_NAME" >> "$notes"
       - name: Build wheel and sdist
         run: |
           pip install build
@@ -49,5 +64,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --title "PaperScan ${VERSION}" \
-            --notes-from-tag \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
             --verify-tag
