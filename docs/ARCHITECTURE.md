@@ -76,7 +76,7 @@ level and degrade gracefully when missing; there are no function-local imports.
 | Module | Responsibility |
 | --- | --- |
 | `pipeline.py` | `open_page`, `flatten_page`, `render_page`; `prepare_export` → `ExportDraft` → `write_export`; `prepare_documents` runs several documents with one progress; `reanalyse` for AI on demand; `choice_for` builds names. |
-| `session.py` | `DocumentSession`: ordered pages split into documents (runs of pages with the same document id: split, join, split at capture pauses; a moved page joins the document it is dropped on), shared vs. per-page filter, rotation, phone origins; quick and final-quality previews with a small full-photo cache. |
+| `session.py` | `DocumentSession` handles page order, document boundaries, shared and individual filters, outline adjustments, rotation and phone origins. A small full-photo cache serves the loupe and preview. |
 | `comparison.py` | Flattens a page once, renders all variants, rates them, writes files and the overview. |
 | `settings.py` | `AppSettings` and sections, `ColorTheme`; JSON store; `normalized`, dotted get/set. |
 
@@ -91,7 +91,7 @@ level and degrade gracefully when missing; there are no function-local imports.
 | `gui/corner_editor.py` | Draggable corners and edges, magnifier fed by the full-resolution photo. |
 | `gui/filter_panel.py` | Presets, mode buttons, gray switch, fine-tuning sliders, page scope. |
 | `gui/output_panel.py` | Longest page edge and JPEG quality, saved immediately. |
-| `gui/workflow_panel.py` | OCR and AI status, page count, the Create PDF button. |
+| `gui/workflow_panel.py` | OCR and AI status, page count, export button and progress for preparation and saving. |
 | `gui/export_dialog.py` | Review dialog for one or several documents (list plus one `DocumentForm` each): AI on demand, title, date, editable file name; shared folder, open after saving, phone deletion. |
 | `gui/compare_dialog.py` | Variant grid that opens at once and fills in when rendering finishes. |
 | `gui/phone_dialog.py` | Phone photo grid with lazily loaded EXIF thumbnails and series preselection. |
@@ -113,8 +113,9 @@ level and degrade gracefully when missing; there are no function-local imports.
    pulls the chosen ones; local files and folders go straight in.
 2. **Open** — `open_page` detects the outline: model (if imported) → precise contour when both
    agree → model alone → contour alone → whole photo.
-3. **Edit** (GUI) — `DocumentSession` holds pages, the shared filter and a 1400 px working copy per
-   page; the preview is first rendered from that copy, then from the original at output size.
+3. **Edit** (GUI) — detection and the 1400 px working copy share one photo decode. The editor
+   and thumbnails use the copy. The preview uses the original at output size before JPEG encoding.
+   At 100% each output pixel occupies one physical display pixel, including on scaled displays.
 4. **Prepare** — `prepare_export`: warp → rotate → limit edge → filter → jpegli → Tesseract lines;
    one AI request for the whole document if a provider is configured.
 5. **Review** — title, date, file name, summary; *Ask AI* re-runs the analysis on the prepared
@@ -128,8 +129,8 @@ level and degrade gracefully when missing; there are no function-local imports.
   the main thread. Tasks receive frozen dataclass snapshots, never widgets.
 * Running tasks stay referenced until their result is delivered; results arriving while the app
   shuts down are dropped and logged.
-* Previews are debounced and tagged with a generation number, so stale renders are ignored and
-  a quick render never replaces the final one.
+* Each edit invalidates pending preview results immediately. One full render runs at a time.
+  After the debounce only the latest request runs and only changed thumbnail rows refresh.
 * Export cancellation is a `threading.Event` checked between steps.
 
 ## Settings
@@ -140,6 +141,8 @@ level and degrade gracefully when missing; there are no function-local imports.
   conversion to settings coming from widgets, because Qt returns enum members as plain strings.
 * The settings window, the output panel and the save dialog edit the same values and keep each
   other in sync without overwriting unsaved edits elsewhere.
+* Qt saves the main window geometry separately in `~/.PaperScan/window.ini` after close
+  confirmation. Qt restores the maximized state and adjusts for changes in available screens.
 
 ## Logging
 
@@ -154,9 +157,9 @@ points to the log file.
 
 * **Background estimation per block.** The paper colour is the per-channel
   histogram mode of ~40 px blocks; non-paper blocks are filled from their nearest paper
-  neighbours; the block map is blurred and scaled up as background. Pixels are mapped by their
-  difference to that background through cosine tone curves — which is why sun and shadows do
-  not matter.
+  neighbours. Chessboard distance identifies the nearest ring and integral images provide
+  the mean colour on that ring. A blurred, scaled block map gives the local background.
+  Tone mapping runs in strips to bound the size of temporary arrays.
 * **OCR positions from Tesseract, text optionally from a vision model.** The model corrects
   numbered lines; boxes never move.
 * **Tesseract TSV requested via `-c tessedit_create_tsv=1`**, because downloaded tessdata folders
@@ -171,15 +174,15 @@ points to the log file.
 
 * `tests/test_imaging.py` — geometry, contour detection, filters on synthetic photos.
 * `tests/test_documents.py` — OCR parsing and the TSV guard, AI answer parsing, file names and
-  date styles, PDF text layer positions, settings persistence, ADB parsing, backup markers.
-* `tests/test_variants.py` — presets, sweeps, text conversion round trip, overview, rating.
+  date styles, PDF text layer positions, settings persistence and backup markers.
+* `tests/test_variants.py` — presets, sweeps, text conversion round trip and rating.
 * `tests/test_multiple_documents.py` — split, join, moves across documents, split at pauses,
-  phone photos per document, one draft per document, strip headers, one choice per document.
-* `tests/test_workflow.py` — behaviour: photos → one PDF, cancellation, shared vs. per-page
-  filters, reordering and rotation, phone photos marked for deletion.
+  crop steps, deletion eligibility and save dialog choices.
+* `tests/test_workflow.py` — batch PDF output, name collisions, progress, cancellation and filter scope.
 * `tests/test_phone_connection.py` — phone choice: USB before Wi-Fi, mDNS fallback, configured
-  address, several phones, pairing replies (adb is faked).
-* `tests/test_gui_settings.py` — the real settings window returns correctly typed settings.
+  address, several phones, pairing replies and incomplete transfers (adb is faked).
+* `tests/test_gui_settings.py` — typed settings, zoom and panning across image updates.
+* `tests/test_tool_setup.py` — recovery from an interrupted language download.
 
 No test needs Tesseract, adb, a model, network or personal data.
 

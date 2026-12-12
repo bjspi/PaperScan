@@ -103,11 +103,14 @@ flowchart LR
   * Left: page strip with thumbnails and document headers, drag & drop to reorder, right-click menu
     (page actions, new document starting with this page, join with previous, split at pauses);
     each document sits on its own tinted area.
-  * Centre (40 %): page actions above the photo (rotate, detect edges, whole photo, remove),
-    corner editor with draggable corners and edges and a magnifier.
-  * Centre (60 %): the page exactly as exported (quick preview first, then from the original).
+  * Page actions above the photo (40 % of the split) include rotation, detection, whole photo,
+    a 0.25% adjustment on all sides and removal. Drag corners or edges with the magnifier.
+  * The preview (60 %) shows filtered pixels at output resolution before compression.
+    Fit, 100%, wheel zoom and hand panning also work in the filter comparison.
   * Right: filter panel (presets, mode, gray, fine-tuning sliders, *Only this page*), output
-    panel (longest edge, JPEG quality) and workflow panel (OCR/AI status, *Create PDF*).
+    panel (longest edge, JPEG quality) and workflow panel with OCR/AI status, the current step
+    and progress in the *Create PDF* button. The filter panel scrolls on short screens.
+  * Closing the main window saves its position, size and maximized state.
   * Status bar: message, slim progress bar, *Cancel*; errors show their message.
 * **Phone import dialog**: newest photos as a thumbnail grid (EXIF thumbnails), latest series
   preselected, loading indicator; imported in capture order.
@@ -138,7 +141,7 @@ paperscan doctor
 | 2 | Application: settings store, two-phase pipeline, session, comparison | done |
 | 3 | CLI with banner: scan, compare, phone, setup, doctor, model, config | done |
 | 4 | GUI: main window, corner editor (edges + magnifier), filter/output/workflow panels, phone, compare, save and settings dialogs, theme, icons | done |
-| 5 | Quality gate: ruff, mypy, 87 tests (domain, settings, workflow, phone connection, multiple documents, GUI) | done |
+| 5 | Quality gate with Ruff, mypy and pytest covering imaging, export, settings, phone connection and GUI behaviour | done |
 | 6 | Docs: README with screenshots, ARCHITECTURE, PLAN | done |
 | 7 | Setup assistant (`setup`, Tools page) and installers (`install.ps1`, `install.sh`) | done (Windows tested) |
 | 8 | Filter comparison: `compare`, `--variant/--set/--auto-filter`, GUI dialog, AI rating | done |

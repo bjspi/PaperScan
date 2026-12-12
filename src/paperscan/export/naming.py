@@ -23,7 +23,7 @@ def sanitize_title(title: str) -> str:
     """Return ``title`` without characters that are invalid in file names."""
     normalized = unicodedata.normalize("NFC", title)
     cleaned = _WHITESPACE.sub(" ", _FORBIDDEN.sub(" ", normalized)).strip(" .")
-    if not cleaned or cleaned.upper() in _RESERVED:
+    if not cleaned or cleaned.partition(".")[0].rstrip().upper() in _RESERVED:
         return FALLBACK_TITLE
     return cleaned
 

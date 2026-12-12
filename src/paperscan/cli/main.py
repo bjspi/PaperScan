@@ -438,7 +438,7 @@ def phone_list(store: SettingsStore, count: int, as_json: bool) -> None:
     except AdbError as exc:
         _fail(str(exc), PHONE_HINT)
     if as_json:
-        output.print_json(photos)
+        output.print_json([{"path": photo.path, "modified": photo.modified, "size": photo.size} for photo in photos])
         return
     table = Table("Taken", "File", "Size")
     for photo in photos:

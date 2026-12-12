@@ -23,6 +23,8 @@ import numpy as np
 MAX_LEVEL = 255
 #: Resolution of the ratio tone curve.
 RATIO_STEPS = 2000
+#: Bound temporary arrays during tone mapping, even for full-resolution phone photos.
+TONE_STRIP_ROWS = 128
 #: Aim for roughly this many pixels per background block.
 PIXELS_PER_BLOCK = 8000
 #: Minimum background block edge length (one is added to it).
@@ -113,9 +115,11 @@ def estimate_levels(rgb: np.ndarray) -> tuple[int, int]:
 
 def enhance_photo(rgb: np.ndarray, black_point: int | None, white_point: int | None) -> np.ndarray:
     """Stretch levels linearly so ``black_point`` becomes 0 and ``white_point`` 255."""
-    auto_black, auto_white = estimate_levels(rgb)
-    black = auto_black if black_point is None else black_point
-    white = auto_white if white_point is None else white_point
+    black, white = black_point, white_point
+    if black is None or white is None:
+        auto_black, auto_white = estimate_levels(rgb)
+        black = auto_black if black is None else black
+        white = auto_white if white is None else white
     if white <= black:
         return rgb
     levels = np.arange(MAX_LEVEL + 1, dtype=np.float32)
@@ -152,14 +156,17 @@ def block_modes(rgb: np.ndarray, edge: int) -> np.ndarray:
     """Return the most frequent value per channel for each block, shape (rows, cols, 3)."""
     height, width, _ = rgb.shape
     rows, cols = height // edge + 1, width // edge + 1
-    block_ids = (np.arange(height) // edge)[:, None] * cols + (np.arange(width) // edge)[None, :]
+    offsets = ((np.arange(height) // edge)[:, None] * cols + (np.arange(width) // edge)[None, :]) * (MAX_LEVEL + 1)
     modes = np.empty((rows * cols, 3), dtype=np.int32)
     for channel in range(3):
-        keys = block_ids.ravel() * (MAX_LEVEL + 1) + rgb[..., channel].ravel()
-        histogram = np.bincount(keys, minlength=rows * cols * (MAX_LEVEL + 1)).reshape(rows * cols, MAX_LEVEL + 1)
+        keys = offsets + rgb[..., channel]
+        histogram = np.bincount(keys.ravel(), minlength=rows * cols * (MAX_LEVEL + 1)).reshape(rows * cols, MAX_LEVEL + 1)
         modes[:, channel] = np.argmax(histogram, axis=1)
-    occupied = np.bincount(block_ids.ravel(), minlength=rows * cols) > 0
-    modes[~occupied] = -1
+    # Retain the empty border used for smoothing when an edge is an exact multiple.
+    if height % edge == 0:
+        modes[-cols:] = -1
+    if width % edge == 0:
+        modes[cols - 1 :: cols] = -1
     return modes.reshape(rows, cols, 3)
 
 
@@ -196,70 +203,58 @@ def fill_invalid_blocks(modes: np.ndarray) -> np.ndarray:
     valid = modes[..., 0] >= 0
     if not valid.any():
         return np.full_like(modes, MAX_LEVEL)
+    if valid.all():
+        return modes
+    # Chessboard distance gives the first square containing paper. All paper
+    # inside it lies on the outer ring, so four integral lookups give its sum.
+    row, col = np.nonzero(~valid)
+    radius = cv2.distanceTransform((~valid).astype(np.uint8), cv2.DIST_C, 3)[row, col].astype(np.intp)
+    top, left = np.maximum(0, row - radius), np.maximum(0, col - radius)
+    bottom = np.minimum(valid.shape[0], row + radius + 1)
+    right = np.minimum(valid.shape[1], col + radius + 1)
+
+    def square_sums(values: np.ndarray) -> np.ndarray:
+        integral = cv2.integral(values.astype(np.uint8))
+        return integral[bottom, right] - integral[top, right] - integral[bottom, left] + integral[top, left]
+
     filled = modes.copy()
-    rows, cols = valid.shape
-    for row, col in zip(*np.nonzero(~valid), strict=True):
-        filled[row, col] = _nearest_ring_mean(modes, valid, row, col, max(rows, cols))
+    filled[row, col] = square_sums(np.maximum(modes, 0)) // square_sums(valid)[:, None]
     return filled
 
 
-def _nearest_ring_mean(modes: np.ndarray, valid: np.ndarray, row: int, col: int, max_radius: int) -> np.ndarray:
-    """Return the mean colour of the valid blocks on the smallest square ring around (row, col)."""
-    for radius in range(1, max_radius + 1):
-        top, bottom = max(0, row - radius), min(valid.shape[0], row + radius + 1)
-        left, right = max(0, col - radius), min(valid.shape[1], col + radius + 1)
-        window = valid[top:bottom, left:right].copy()
-        inner_top, inner_left = row - radius + 1 - top, col - radius + 1 - left
-        window[max(0, inner_top) : max(0, inner_top + 2 * radius - 1), max(0, inner_left) : max(0, inner_left + 2 * radius - 1)] = False
-        if window.any():
-            return modes[top:bottom, left:right][window].mean(axis=0).astype(np.int32)
-    return np.full(3, MAX_LEVEL, dtype=np.int32)
-
-
-def paper_white_level(modes: np.ndarray, settings: FilterSettings) -> np.ndarray:
-    """Return the target paper colour: white, unless the average paper is clearly coloured."""
-    valid = modes[..., 0] >= 0
-    if not valid.any():
-        return np.full(3, MAX_LEVEL, dtype=np.int32)
-    average = modes[valid].mean(axis=0).astype(np.int32)
-    if paper_mask(average, settings):
-        return np.full(3, MAX_LEVEL, dtype=np.int32)
-    return average
-
-
-def background_map(rgb: np.ndarray, settings: FilterSettings) -> tuple[np.ndarray, np.ndarray]:
-    """Return the full-size smooth background image and the target paper colour."""
+def background_map(rgb: np.ndarray, settings: FilterSettings) -> np.ndarray:
+    """Return the smooth local paper colour at each pixel."""
     height, width, _ = rgb.shape
     modes = block_modes(rgb, block_edge(height, width))
     paper_blocks = keep_main_paper_region(modes, settings)
-    white = paper_white_level(paper_blocks, settings)
     filled = fill_invalid_blocks(paper_blocks).astype(np.uint8)
     smooth = cv2.GaussianBlur(filled, BACKGROUND_BLUR_KERNEL, 0)
-    background = cv2.resize(smooth, (width, height), interpolation=cv2.INTER_CUBIC)
-    return background.astype(np.int32), white
+    return cv2.resize(smooth, (width, height), interpolation=cv2.INTER_CUBIC)
 
 
 def enhance_document(rgb: np.ndarray, settings: FilterSettings) -> np.ndarray:
-    """Flatten the paper to white and darken ink relative to the local background.
+    """Map paper to white and darken ink relative to the local background.
 
-    "document" blends a soft and a hard difference curve depending on local
-    edge strength; "clear" always uses the hard curve.
+    Only blocks passing the brightness and tint limits contribute to the paper
+    estimate. Their mean passes the same limits, so the target is always white.
+    Saturating subtraction maps anything brighter than the paper to zero ink.
     """
-    background, white = background_map(rgb, settings)
-    difference = rgb.astype(np.int32) - background
-    hard = _signed_curve(difference, cosine_curve(MAX_LEVEL, settings.hard_contrast))
-    if settings.mode is FilterMode.DOCUMENT:
-        soft = _signed_curve(difference, cosine_curve(MAX_LEVEL, settings.soft_contrast))
-        weight = _edge_weight(rgb, settings.edge_sharpening)
-        curved = (soft + (hard - soft) * weight).astype(np.int32)
-    else:
-        curved = hard
-    return _map_to_output(curved, background, white, cosine_curve(RATIO_STEPS, settings.ink_darkness))
-
-
-def _signed_curve(difference: np.ndarray, curve: np.ndarray) -> np.ndarray:
-    """Apply a magnitude curve while keeping the sign of the difference."""
-    return np.sign(difference) * curve[np.abs(difference)]
+    background = background_map(rgb, settings)
+    ink = cv2.subtract(background, rgb)
+    hard = cosine_curve(MAX_LEVEL, settings.hard_contrast)
+    soft = cosine_curve(MAX_LEVEL, settings.soft_contrast)
+    levels = MAX_LEVEL - cosine_curve(RATIO_STEPS, settings.ink_darkness) * MAX_LEVEL // RATIO_STEPS
+    weight = _edge_weight(rgb, settings.edge_sharpening) if settings.mode is FilterMode.DOCUMENT else None
+    output = np.empty_like(rgb)
+    for start in range(0, len(rgb), TONE_STRIP_ROWS):
+        rows = slice(start, start + TONE_STRIP_ROWS)
+        curved = hard[ink[rows]]
+        if weight is not None:
+            base = soft[ink[rows]]
+            curved = (base + (curved - base) * weight[rows]).astype(np.int32)
+        ratio = curved * RATIO_STEPS // np.maximum(background[rows], 1)
+        output[rows] = levels[np.minimum(ratio, RATIO_STEPS)]
+    return output
 
 
 def _edge_weight(rgb: np.ndarray, full_weight_at: float) -> np.ndarray:
@@ -267,17 +262,3 @@ def _edge_weight(rgb: np.ndarray, full_weight_at: float) -> np.ndarray:
     gray = cv2.medianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 3)
     laplacian = cv2.Laplacian(gray, cv2.CV_8U, ksize=3)
     return np.minimum(1.0, laplacian / max(full_weight_at, 1.0))[..., None]
-
-
-def _map_to_output(curved: np.ndarray, background: np.ndarray, white: np.ndarray, ratio_curve: np.ndarray) -> np.ndarray:
-    """Map curved differences to output levels around the paper colour ``white``.
-
-    Pixels darker than the background are scaled by how far they are from it
-    relative to the background level; brighter pixels move towards 255.
-    """
-    darker_ratio = np.minimum(RATIO_STEPS, -curved * RATIO_STEPS // np.maximum(background, 1))
-    lighter_ratio = np.minimum(RATIO_STEPS, curved * RATIO_STEPS // np.maximum(MAX_LEVEL - background, 1))
-    darker = white - ratio_curve[np.clip(darker_ratio, 0, RATIO_STEPS)] * white // RATIO_STEPS
-    lighter = white + ratio_curve[np.clip(lighter_ratio, 0, RATIO_STEPS)] * (MAX_LEVEL - white) // RATIO_STEPS
-    output = np.where(curved < 0, darker, np.where(curved > 0, lighter, white))
-    return np.clip(output, 0, MAX_LEVEL).astype(np.uint8)

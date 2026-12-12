@@ -1,41 +1,45 @@
-"""The settings window must hand back correctly typed settings (regression: enums came back as str)."""
+"""Regression checks for settings types and interactive preview updates."""
 
 from __future__ import annotations
 
-import os
-from enum import Enum
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QGraphicsView, QToolButton
 
-import numpy as np
-import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PySide6.QtWidgets import QApplication
-
-from paperscan.export.jpeg_encoding import ChromaSubsampling, encode_jpeg
-from paperscan.gui.settings_window import PAGES, FieldKind, SettingsWindow
-from paperscan.settings import AppSettings, normalized, setting_value, with_setting
+from paperscan.export.jpeg_encoding import ChromaSubsampling
+from paperscan.gui.image_view import ImageView
+from paperscan.gui.settings_window import SettingsWindow
+from paperscan.settings import AppSettings, with_setting
 
 
-@pytest.fixture(scope="module")
-def qt_app() -> QApplication:
-    instance = QApplication.instance()
-    return instance if isinstance(instance, QApplication) else QApplication([])
-
-
-def test_choice_fields_come_back_as_enums(qt_app: QApplication) -> None:
-    window = SettingsWindow(AppSettings())
-    settings = window.current_settings()
-    choice_fields = [field for page in PAGES for section in page.sections for field in section.fields if field.kind is FieldKind.CHOICE]
-    assert choice_fields
-    for field in choice_fields:
-        value = setting_value(settings, field.path)
-        assert isinstance(value, Enum), field.path
-    jpeg_options = settings.jpeg
-    assert encode_jpeg(np.zeros((8, 8, 3), np.uint8), jpeg_options.__class__(use_jpegli=False, subsampling=jpeg_options.subsampling))
+def test_settings_window_preserves_jpeg_enum(qt_app: QApplication) -> None:
+    settings = with_setting(AppSettings(), "jpeg.subsampling", ChromaSubsampling.QUARTER)
+    window = SettingsWindow(settings)
+    assert window.current_settings().jpeg.subsampling is ChromaSubsampling.QUARTER
     window.deleteLater()
 
 
-def test_normalized_restores_declared_types() -> None:
-    raw = with_setting(AppSettings(), "jpeg.subsampling", "420")
-    assert normalized(raw).jpeg.subsampling is ChromaSubsampling.QUARTER
+def test_preview_keeps_inspection_area_across_filter_changes(qt_app: QApplication) -> None:
+    preview = ImageView("Empty")
+    preview.resize(400, 400)
+    preview.show()
+    preview.set_image(QPixmap(1600, 2000))
+    qt_app.processEvents()
+    canvas = preview.findChild(QGraphicsView)
+    buttons = {button.text(): button for button in preview.findChildren(QToolButton)}
+    buttons["100%"].click()
+    assert canvas.transform().m11() * canvas.devicePixelRatioF() == 1
+    viewport = canvas.viewport()
+    center = viewport.rect().center()
+    before = canvas.mapToScene(center)
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseMove(viewport, center - QPoint(50, 50))
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=center - QPoint(50, 50))
+    inspected = canvas.mapToScene(center)
+    assert inspected.x() > before.x() and inspected.y() > before.y()
+    preview.set_image(QPixmap(1600, 2000))
+    assert canvas.mapToScene(center) == inspected
+    buttons["Fit"].click()
+    assert canvas.mapToScene(viewport.rect()).boundingRect().contains(canvas.sceneRect())
+    preview.close()

@@ -67,8 +67,8 @@ document itself. No scanner app, no cloud scanner service, no copying files arou
 - 🎛️ **Presets and fine-tuning** — *Document*, *Clear*, *Black & white*, *Photo*, colour or gray,
   eight presets and every threshold as a slider (double-click resets).
 - 🔍 **Compare filters** — all presets side by side, click to enlarge, or let an AI choose.
-- 🖼️ **What you see is what you get** — the preview is rendered from the original photo at the
-  output size, exactly like the PDF.
+- 🖼️ **Inspect the result** — see the filtered page at output resolution before JPEG compression.
+  Click *100%* to check fine print, drag to pan and use *Fit* to return to the whole page.
 - 🗜️ **jpegli compression** — the encoder used by XnConvert; longest edge limited (e.g. 2000 px);
   no EXIF or GPS data in the output.
 - 🔤 **Searchable PDF** — Tesseract text placed invisibly at the right positions: select, copy and
@@ -175,18 +175,19 @@ paperscan model import page_corners.tflite
 
 ## 🖥️ Desktop app
 
-Start it from the Start menu, or with `paperscan`.
+Start it from the Start menu, or with `paperscan`. The main window remembers its size,
+position and maximized state.
 
 | Area | What you do there |
 | --- | --- |
 | Header | *From phone*, *Add photos*, *Add folder* (or drop files), *Compare filters*; on the right *New document*, *Settings* |
 | Page strip | Thumbnails of all pages; drag to reorder, right-click for page actions and to start a new document (each document becomes its own PDF) |
-| Page actions | Above the photo: rotate left/right (Ctrl+L / Ctrl+R), detect edges again (Ctrl+D), whole photo (Ctrl+Shift+D), remove page (Del) |
+| Page actions | Rotate left/right (Ctrl+L / Ctrl+R), detect edges again (Ctrl+D), whole photo (Ctrl+Shift+D), remove page (Del). **−0.25%** trims about 0.25% on each side of the current outline. **+0.25%** expands it by one step, up to the photo boundary. |
 | Left view | The photo with the detected outline — drag corners or whole edges; a magnifier shows the spot |
-| Right view | The page exactly as it will be exported |
+| Right view | **Fit** shows the whole page. **100%** shows one screen pixel per output pixel. Zoom with the wheel or **− / +** and drag to pan. Filter changes preserve the inspected area. |
 | Filter | Preset, mode, gray, fine-tuning sliders; applies to all pages unless *Only this page* |
 | Output | Longest page edge and JPEG quality, saved immediately |
-| Workflow | Whether OCR and AI naming will run, page count, and the green **Create PDF** button (Ctrl+S) |
+| Workflow | OCR and AI status, page count and **Create PDF** (Ctrl+S). During preparation and saving the button shows progress for that phase, with the current step just above it. |
 
 *Create PDF* processes all pages, then shows the save dialog: AI suggestion (or *Ask AI* on
 demand), title, date, editable file name, summary, folder, *open after saving* and — for phone
@@ -269,7 +270,7 @@ machine. API keys are stored only in your settings file (or `OPENAI_API_KEY`). L
 uv venv && uv pip install -e ".[all,dev]"
 ruff check src tests && ruff format --check src tests
 mypy src
-pytest -n auto
+pytest
 ```
 
 The code is layered: `gui/` and `cli/` (presentation) → `pipeline`, `session`, `comparison`,

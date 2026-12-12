@@ -244,7 +244,9 @@ class FilterPanel(QGroupBox):
     def _slider_moved(self, field: str) -> None:
         """Update the value label; keyboard changes (no drag) are applied immediately."""
         row = self._rows[field]
-        row.value.setText(_format(row.spec, _slider_value(row.spec, row.slider)))
+        value = _slider_value(row.spec, row.slider)
+        row.value.setText(_format(row.spec, value))
+        self._settings = replace(self._settings, **{field: value})  # type: ignore[arg-type]
         if not row.slider.isSliderDown():
             self._emit()
 
@@ -256,8 +258,9 @@ class FilterPanel(QGroupBox):
 
     def _reset_field(self, field: str) -> None:
         """Restore one slider to its default."""
-        self._show_slider_value(self._rows[field], getattr(FilterSettings(), field))
-        self._settings = replace(self._settings, **{field: getattr(FilterSettings(), field)})
+        default = getattr(FilterSettings(), field)
+        self._show_slider_value(self._rows[field], default)
+        self._settings = replace(self._settings, **{field: default})
         self._emit()
 
     def _reset_all(self) -> None:
@@ -286,13 +289,9 @@ class FilterPanel(QGroupBox):
         self._preset.setCurrentIndex(index)
 
     def _current(self) -> FilterSettings:
-        """Read the settings from the controls; untouched automatic levels stay automatic."""
-        values: dict[str, object] = {"mode": list(FilterMode)[max(0, self._mode_group.checkedId())], "grayscale": self._gray.isChecked()}
-        for field, row in self._rows.items():
-            if getattr(self._settings, field) is None and row.value.text() == AUTO_TEXT:
-                continue
-            values[field] = _slider_value(row.spec, row.slider)
-        return replace(self._settings, **values)  # type: ignore[arg-type]
+        """Preserve untouched preset values, even when a slider displays fewer decimal places."""
+        mode = list(FilterMode)[self._mode_group.checkedId()]
+        return replace(self._settings, mode=mode, grayscale=self._gray.isChecked())
 
     def _emit(self) -> None:
         """Publish the current settings."""

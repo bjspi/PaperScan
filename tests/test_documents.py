@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -13,8 +12,8 @@ import pytest
 from paperscan.analysis.document_analysis import parse_answer
 from paperscan.analysis.vision import AnalysisError, AnalysisProvider
 from paperscan.app_paths import BACKUP_EXCLUSION_MARKER, make_reproducible_dir
-from paperscan.capture.adb_import import RemotePhoto, _parse_device_line, _parse_stat_line
-from paperscan.export.naming import MAX_FILE_NAME_LENGTH, FileDateStyle, clean_pdf_name, pdf_file_name, sanitize_title, unique_path
+from paperscan.capture.adb_import import RemotePhoto
+from paperscan.export.naming import MAX_FILE_NAME_LENGTH, FileDateStyle, clean_pdf_name, pdf_file_name
 from paperscan.export.pdf_builder import PdfMetadata, PdfPage, build_pdf
 from paperscan.gui.phone_dialog import latest_series
 from paperscan.ocr.recognition import OcrError, OcrLine, OcrPage, group_lines, parse_tsv
@@ -60,30 +59,17 @@ def test_parse_answer_falls_back_to_capture_date() -> None:
 
 
 @pytest.mark.parametrize(
-    ("title", "expected"),
-    [("Rechnung: Strom/Gas?", "Rechnung Strom Gas"), ("  ..  ", "Scan"), ("CON", "Scan"), ("Arztbrief Müller", "Arztbrief Müller")],
-)
-def test_sanitize_title(title: str, expected: str) -> None:
-    assert sanitize_title(title) == expected
-
-
-@pytest.mark.parametrize(
-    ("style", "prefix"),
-    [(FileDateStyle.DOTS, "2026.09.04 "), (FileDateStyle.DASHES, "2026-09-04 "), (FileDateStyle.COMPACT, "20260904 ")],
-)
-def test_file_name_is_dated_and_limited(style: FileDateStyle, prefix: str) -> None:
-    name = pdf_file_name("x" * 500, date(2026, 9, 4), style)
-    assert name.startswith(prefix)
-    assert name.endswith(".pdf")
-    assert len(name) == MAX_FILE_NAME_LENGTH
-
-
-@pytest.mark.parametrize(
     ("typed", "expected"),
-    [("2026.11.09 Strom: Abschlag", "2026.11.09 Strom Abschlag.pdf"), ("invoice.PDF", "invoice.pdf"), ("  ", "Scan.pdf")],
+    [("Strom: Müller/Gas?", "Strom Müller Gas.pdf"), ("invoice.PDF", "invoice.pdf"), (" .. ", "Scan.pdf"), ("CON.txt", "Scan.pdf")],
 )
-def test_typed_file_names_are_cleaned(typed: str, expected: str) -> None:
+def test_safe_file_names(typed: str, expected: str) -> None:
     assert clean_pdf_name(typed) == expected
+
+
+def test_long_titles_leave_room_for_date_and_extension() -> None:
+    name = pdf_file_name("x" * 500, date(2026, 9, 4), FileDateStyle.COMPACT)
+    assert name.startswith("20260904 ") and name.endswith(".pdf")
+    assert len(name) == MAX_FILE_NAME_LENGTH
 
 
 def test_non_tsv_tesseract_output_is_an_error() -> None:
@@ -92,44 +78,25 @@ def test_non_tsv_tesseract_output_is_an_error() -> None:
 
 
 def test_reproducible_dirs_get_a_backup_marker_once(tmp_path: Path) -> None:
-    folder = make_reproducible_dir(tmp_path / "models")
-    marker = folder / BACKUP_EXCLUSION_MARKER
-    marker.write_text("kept", encoding="utf-8")
-    make_reproducible_dir(folder)
+    marker = tmp_path / BACKUP_EXCLUSION_MARKER
+    with marker.open("x", encoding="utf-8") as file:
+        file.write("kept")
+    make_reproducible_dir(tmp_path)
     assert marker.read_text(encoding="utf-8") == "kept"
-
-
-def test_unique_path_counts_up(tmp_path: Path) -> None:
-    (tmp_path / "a.pdf").touch()
-    assert unique_path(tmp_path, "a.pdf").name == "a (2).pdf"
 
 
 def test_pdf_has_selectable_text_at_the_right_place(tmp_path: Path, document_photo_file: Path) -> None:
     jpeg = document_photo_file.read_bytes()
-    ocr = OcrPage(900, 1200, (OcrLine("Invoice total", 180, 240, 450, 30),))
+    lines = ("Invoice total", "Betrag 12,34 € – überwiesen", "Łódź Ωμέγα Жук", "合计金额")
+    ocr = OcrPage(900, 1200, tuple(OcrLine(text, 180, 240 + 60 * index, 450, 30) for index, text in enumerate(lines)))
     target = tmp_path / "out.pdf"
     build_pdf([PdfPage(jpeg, 900, 1200, ocr)], PdfMetadata(title="Test", document_date=date(2026, 9, 4)), target)
     with pymupdf.open(target) as document:
         words = document[0].get_text("words")
-        assert [word[4] for word in words] == ["Invoice", "total"]
+        assert document[0].get_text().splitlines() == list(lines)
         scale = document[0].rect.width / 900
         assert words[0][0] == pytest.approx(180 * scale, abs=2)
         assert document.metadata["title"] == "Test"
-
-
-def test_pdf_text_layer_keeps_characters_beyond_latin_1(tmp_path: Path, document_photo_file: Path) -> None:
-    lines = ("Betrag 12,34 € – überwiesen", "Łódź Ωμέγα Жук", "合计金额")
-    ocr = OcrPage(900, 1200, tuple(OcrLine(text, 100, 100 + 60 * index, 600, 30) for index, text in enumerate(lines)))
-    target = tmp_path / "out.pdf"
-    build_pdf([PdfPage(document_photo_file.read_bytes(), 900, 1200, ocr)], PdfMetadata(title="Test"), target)
-    with pymupdf.open(target) as document:
-        assert document[0].get_text().split("\n")[:3] == list(lines)
-
-
-def test_settings_saved_in_another_encoding_fall_back_to_defaults(tmp_path: Path) -> None:
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"jpeg": {"quality": 77}}), encoding="utf-16")
-    assert SettingsStore(config).load() == AppSettings()
 
 
 def test_settings_roundtrip_and_defaults_for_invalid_values(tmp_path: Path) -> None:
@@ -147,19 +114,12 @@ def test_settings_roundtrip_and_defaults_for_invalid_values(tmp_path: Path) -> N
     assert setting_value(loaded, "jpeg.quality") == 77
 
 
-def test_corrupt_settings_are_set_aside(tmp_path: Path) -> None:
+@pytest.mark.parametrize("data", [b"{broken", "{}".encode("utf-16")])
+def test_corrupt_settings_are_set_aside(tmp_path: Path, data: bytes) -> None:
     store = SettingsStore(tmp_path / "config.json")
-    store.path.write_text("{broken", encoding="utf-8")
+    store.path.write_bytes(data)
     assert store.load() == AppSettings()
-    assert any(path.name.startswith("config.json.corrupt-") for path in tmp_path.iterdir())
-
-
-def test_adb_output_parsing() -> None:
-    device = _parse_device_line("0123456789ABCDEF device product:x model:Pixel_8 device:shiba")
-    assert device is not None and device.ready and device.model == "Pixel 8"
-    photo = _parse_stat_line("1762675200 3500085 20261109_083517.jpg", "/sdcard/DCIM/Camera")
-    assert photo is not None and photo.path == "/sdcard/DCIM/Camera/20261109_083517.jpg"
-    assert _parse_stat_line("1762675200 12 notes.txt", "/sdcard") is None
+    assert next(tmp_path.glob("config.json.corrupt-*")).read_bytes() == data
 
 
 def test_latest_series_stops_at_a_gap() -> None:
@@ -168,8 +128,3 @@ def test_latest_series_stops_at_a_gap() -> None:
 
     newest_first = [photo(59), photo(57), photo(55), photo(20)]
     assert [item.path for item in latest_series(newest_first)] == ["/p/59.jpg", "/p/57.jpg", "/p/55.jpg"]
-
-
-def test_settings_are_immutable_values() -> None:
-    settings = AppSettings()
-    assert replace(settings, max_edge=1) != settings

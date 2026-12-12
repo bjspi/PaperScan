@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import os
-from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
-import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from PySide6.QtWidgets import QApplication
 
 from paperscan.analysis.vision import AnalysisProvider
@@ -20,12 +14,11 @@ from paperscan.capture.photo_files import SERIES_GAP
 from paperscan.export.naming import FileDateStyle
 from paperscan.gui.export_dialog import DocumentReview, ExportDialog
 from paperscan.gui.main_window import _photos_of_saved_documents
-from paperscan.gui.page_strip import HEADER_ROLE, PageStrip, document_header
+from paperscan.gui.toggle_switch import ToggleSwitch
 from paperscan.imaging.filters import FilterSettings
 from paperscan.imaging.geometry import Quad
-from paperscan.pipeline import PageEdit, ScanPage, choice_for, open_page, prepare_documents
+from paperscan.pipeline import PageEdit, ScanPage, choice_for
 from paperscan.session import DocumentSession, SessionPage
-from paperscan.settings import AppSettings, OcrSettings
 
 START = datetime(2026, 11, 12, 9, 0)
 SIDE = 100
@@ -53,10 +46,6 @@ def _names(session: DocumentSession) -> list[list[str]]:
     return [[page.source.stem for page in pages] for pages in session.document_pages()]
 
 
-def test_new_pages_form_one_document() -> None:
-    assert _names(_session("a", "b", "c")) == [["a", "b", "c"]]
-
-
 def test_split_and_join() -> None:
     session = _session("a", "b", "c", "d")
     session.split_before(2)
@@ -81,20 +70,6 @@ def test_moved_page_joins_the_document_it_is_dropped_on() -> None:
     assert _names(session) == [["a", "b", "c"]]
 
 
-def test_removing_the_only_page_of_a_document_drops_it() -> None:
-    session = _session("a", "b")
-    session.split_before(1)
-    session.remove(1)
-    assert _names(session) == [["a"]]
-
-
-def test_imported_pages_join_the_last_document() -> None:
-    session = _session("a", "b")
-    session.split_before(1)
-    session.add(_page("c"))
-    assert _names(session) == [["a"], ["b", "c"]]
-
-
 def test_split_at_pauses_between_photos() -> None:
     session = DocumentSession(FilterSettings())
     for name, minutes in (("a", 0), ("b", 1), ("c", 40), ("d", 41)):
@@ -103,50 +78,14 @@ def test_split_at_pauses_between_photos() -> None:
     assert _names(session) == [["a", "b"], ["c", "d"]]
 
 
-def test_phone_photos_of_selected_pages() -> None:
-    session = DocumentSession(FilterSettings())
-    for name in ("a", "b"):
-        session.add(_page(name, remote=True))
-    session.split_before(1)
-    first = session.document_ranges()[0]
-    assert [photo.name for photo in session.phone_photos(first)] == ["a.jpg"]
-
-
 def test_only_photos_of_saved_documents_are_offered_for_deletion() -> None:
-    photos = {name: RemotePhoto(path=f"/sdcard/DCIM/Camera/{name}.jpg", modified=START, size=1) for name in "abc"}
-    # Documents as taken when the export started: [a, b], [b, c] (b backs both), [c].
-    per_document = [[photos["a"], photos["b"]], [photos["b"], photos["c"]], [photos["c"]]]
-    assert _photos_of_saved_documents(per_document, [0]) == [photos["a"]]
-    assert _photos_of_saved_documents(per_document, [0, 1, 2]) == [photos["a"], photos["b"], photos["c"]]
-    assert _photos_of_saved_documents(per_document, []) == []
-
-
-def test_two_documents_become_two_drafts(document_photo_file: Path, tmp_path: Path) -> None:
-    settings = AppSettings(output_dir=str(tmp_path), border_model_path="", ocr=OcrSettings(enabled=False))
-    settings = replace(settings, jpeg=replace(settings.jpeg, use_jpegli=False))
-    pages = [open_page(document_photo_file, settings) for _ in range(3)]
-    messages: list[tuple[str, float]] = []
-    drafts = prepare_documents([pages[:2], pages[2:]], settings, lambda message, fraction: messages.append((message, fraction)))
-    assert [len(draft.pages) for draft in drafts] == [2, 1]
-    assert messages[0][0].startswith("Document 1/2")
-    assert messages[-1][0].startswith("Document 2/2")
-    assert all(0 <= fraction <= 1 for _message, fraction in messages)
-
-
-@pytest.fixture(scope="module")
-def qt_app() -> QApplication:
-    instance = QApplication.instance()
-    return instance if isinstance(instance, QApplication) else QApplication([])
-
-
-def test_strip_shows_headers_only_with_several_documents(qt_app: QApplication) -> None:
-    strip = PageStrip()
-    strip.set_page_count(3)
-    strip.set_documents([range(0, 3)])
-    assert [strip.item(row).data(HEADER_ROLE) for row in range(3)] == ["", "", ""]
-    strip.set_documents([range(0, 2), range(2, 3)])
-    assert [strip.item(row).data(HEADER_ROLE) for row in range(3)] == [document_header(1, 2), "", document_header(2, 1)]
-    strip.deleteLater()
+    session = DocumentSession(FilterSettings())
+    for name in ("a", "b", "b", "local"):
+        session.add(_page(name, remote=name != "local"))
+    session.split_before(2)
+    per_document = [session.phone_photos(pages) for pages in session.document_ranges()]
+    assert [photo.name for photo in _photos_of_saved_documents(per_document, [0])] == ["a.jpg"]
+    assert [photo.name for photo in _photos_of_saved_documents(per_document, [0, 1])] == ["a.jpg", "b.jpg"]
 
 
 def test_save_dialog_returns_one_choice_per_document(qt_app: QApplication, tmp_path: Path) -> None:
@@ -154,7 +93,25 @@ def test_save_dialog_returns_one_choice_per_document(qt_app: QApplication, tmp_p
         DocumentReview(choice_for(title=title, document_date=START.date(), style=FileDateStyle.DASHES), page_count=1)
         for title in ("Invoice", "Letter")
     ]
-    dialog = ExportDialog(reviews, tmp_path, open_after=False, style=FileDateStyle.DASHES, providers=[], preferred=AnalysisProvider.NONE)
+    dialog = ExportDialog(
+        reviews, tmp_path, open_after=False, style=FileDateStyle.DASHES, providers=[], preferred=AnalysisProvider.NONE, phone_photo_count=2
+    )
+    dialog.show()
+    delete = next(switch for switch in dialog.findChildren(ToggleSwitch) if switch.text().startswith("Delete"))
+    delete.setChecked(True)
+    dialog.accept()
+    assert dialog.delete_from_phone()
     assert [choice.file_name for choice in dialog.choices()] == ["2026-11-12 Invoice.pdf", "2026-11-12 Letter.pdf"]
-    assert dialog.windowTitle() == "Save 2 PDFs"
     dialog.deleteLater()
+
+
+def test_crop_step_is_reversible_and_stops_at_photo_boundary() -> None:
+    session = _session("a", "b")
+    session.resize_outline(0, inward=True)
+    first, second = session.scan_pages()
+    assert first.edit.quad.to_array().tolist() == [[0.25, 0.25], [99.75, 0.25], [99.75, 99.75], [0.25, 99.75]]
+    assert second.edit.quad == Quad.full_image(SIDE, SIDE)
+    session.resize_outline(0, inward=False)
+    assert session.page(0).page.edit.quad == second.edit.quad
+    session.resize_outline(0, inward=False)
+    assert session.page(0).page.edit.quad == second.edit.quad

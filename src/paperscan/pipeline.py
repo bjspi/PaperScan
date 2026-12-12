@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from concurrent.futures import CancelledError, Future
+from concurrent.futures import CancelledError, Future, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -78,7 +78,11 @@ class ScanPage:
 
 def open_page(path: Path, settings: AppSettings, *, detect: bool = True) -> ScanPage:
     """Load a photo, detect its page outline and apply the default filter."""
-    rgb = load_photo(path)
+    return page_from_photo(path, load_photo(path), settings, detect=detect)
+
+
+def page_from_photo(path: Path, rgb: np.ndarray, settings: AppSettings, *, detect: bool = True) -> ScanPage:
+    """Build the page from an upright photo so the editor can reuse the decoded pixels."""
     height, width = rgb.shape[:2]
     detection = detect_page(rgb, settings.model_path) if detect else None
     quad = detection.quad if detection else Quad.full_image(width, height)
@@ -162,11 +166,9 @@ class _Progress:
                 result.set_exception(exc)
 
         threading.Thread(target=run, name="paperscan-analysis", daemon=True).start()
-        while True:
-            try:
-                return result.result(timeout=CANCEL_POLL_SECONDS)
-            except TimeoutError:
-                self.check_cancelled()
+        while not wait([result], timeout=CANCEL_POLL_SECONDS).done:
+            self.check_cancelled()
+        return result.result()
 
 
 def prepare_export(
@@ -202,6 +204,8 @@ def prepare_export(
     analysis = tracker.wait_for(lambda: _analyse(pdf_pages, ai_images, capture_date, settings))
     tracker.check_cancelled()
     pages_out = tuple(_apply_corrections(pdf_pages, analysis))
+    if progress is not None:
+        progress("Ready for review", 1.0)
     return ExportDraft(pages=pages_out, analysis=analysis, capture_date=capture_date, ai_images=tuple(ai_images))
 
 

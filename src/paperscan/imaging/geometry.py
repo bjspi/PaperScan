@@ -74,6 +74,12 @@ class Quad:
         """Return the quad with all coordinates multiplied by ``factor``."""
         return Quad.from_array(self.to_array() * factor)
 
+    def resized_about_center(self, factor: float) -> Quad:
+        """Move all edges parallel to themselves, keeping the centre of the four corners fixed."""
+        corners = self.to_array()
+        center = corners.mean(axis=0)
+        return Quad.from_array(center + (corners - center) * factor)
+
     def clamped(self, width: int, height: int) -> Quad:
         """Return the quad with every corner moved inside the image bounds."""
         corners = self.to_array()
@@ -89,16 +95,14 @@ class Quad:
 def order_corners(corners: np.ndarray) -> np.ndarray:
     """Sort four points into TL, TR, BR, BL order.
 
-    The top-left corner has the smallest x+y sum and the bottom-right the
-    largest; top-right has the smallest y-x difference, bottom-left the largest.
+    Walk clockwise from the top-left instead of choosing four extrema
+    independently. On a rotated page two extrema can select the same corner.
     """
     points = corners.reshape(CORNER_COUNT, 2).astype(np.float32)
-    sums = points.sum(axis=1)
-    diffs = np.diff(points, axis=1).ravel()
-    return np.array(
-        [points[np.argmin(sums)], points[np.argmin(diffs)], points[np.argmax(sums)], points[np.argmax(diffs)]],
-        dtype=np.float32,
-    )
+    offsets = points - points.mean(axis=0)
+    ordered = points[np.argsort(np.arctan2(offsets[:, 1], offsets[:, 0]))]
+    start = int(np.argmin(ordered.sum(axis=1)))
+    return np.roll(ordered, -start, axis=0)
 
 
 def quad_iou(first: Quad, second: Quad) -> float:

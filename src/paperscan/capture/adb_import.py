@@ -92,6 +92,7 @@ class RemotePhoto:
     path: str
     modified: datetime
     size: int
+    device_serial: str = ""
 
     @property
     def name(self) -> str:
@@ -165,7 +166,8 @@ class AdbClient:
         newest_photos = f"ls -t | grep -iE {shlex.quote(PHOTO_NAME_PATTERN)} | head -n {int(limit)}"
         script = f"cd {shlex.quote(camera_dir)} && {newest_photos} | while read f; do stat -c '%Y %s %n' \"$f\"; done"
         output = self._run(["shell", script])
-        photos = [photo for line in output.splitlines() if (photo := _parse_stat_line(line, camera_dir))]
+        serial = self.connect().serial
+        photos = [photo for line in output.splitlines() if (photo := _parse_stat_line(line, camera_dir, serial))]
         log.info("Listed %d photo(s) in %s", min(len(photos), limit), camera_dir)
         return photos[:limit]
 
@@ -175,6 +177,7 @@ class AdbClient:
         The photo is downloaded under a temporary name and only renamed once complete, so an
         interrupted copy is never mistaken for an imported photo.
         """
+        self._check_device(photo)
         target_dir.mkdir(parents=True, exist_ok=True)
         local = target_dir / photo.local_name
         if local.is_file() and local.stat().st_size == photo.size:
@@ -182,6 +185,8 @@ class AdbClient:
         partial = partial_path(local)
         try:
             self._run(["pull", "-a", photo.path, str(partial)], timeout=ADB_PULL_TIMEOUT)
+            if partial.stat().st_size != photo.size:
+                raise AdbError(f"Unexpected size for {photo.name}. Please import the photo again.")
             partial.replace(local)
         finally:
             partial.unlink(missing_ok=True)
@@ -190,6 +195,7 @@ class AdbClient:
 
     def read_head(self, photo: RemotePhoto, size: int = PHOTO_HEAD_BYTES) -> bytes:
         """Return the first ``size`` bytes of a photo (enough for its EXIF data and embedded thumbnail)."""
+        self._check_device(photo)
         script = f"dd if={shlex.quote(photo.path)} bs={int(size)} count=1 2>/dev/null"
         try:
             return run_tool_bytes([*self._command(), "exec-out", script], timeout=ADB_QUERY_TIMEOUT)
@@ -201,8 +207,12 @@ class AdbClient:
 
         The file is removed and its MediaStore entry dropped so galleries stop showing it.
         """
+        self._check_device(photo)
         quoted = shlex.quote(photo.path)
-        self._run(["shell", f"rm -f {quoted} && [ ! -e {quoted} ]"])
+        expected = f"{int(photo.modified.timestamp())} {photo.size}"
+        # Recheck the file immediately before removal. Camera apps can reuse a path.
+        check = f"""[ "$(stat -c '%Y %s' {quoted})" = '{expected}' ]"""
+        self._run(["shell", f"{check} && rm -f {quoted} && [ ! -e {quoted} ]"])
         log.info("Deleted %s on the phone", photo.path)
         where = "_data='" + photo.path.replace("'", "''") + "'"
         try:
@@ -222,6 +232,11 @@ class AdbClient:
         return thumbnail_of_file(self.pull(photo, fallback_dir), edge)
 
     # --- Device selection ------------------------------------------------------------------------
+
+    def _check_device(self, photo: RemotePhoto) -> None:
+        """Refuse to act on the same path on a different phone after reconnecting."""
+        if photo.device_serial and self.connect().serial != photo.device_serial:
+            raise AdbError(f"Reconnect the original phone to access {photo.name}.")
 
     def _find_device(self) -> Device:
         """Choose the phone as described in :meth:`connect`."""
@@ -314,7 +329,7 @@ def _parse_mdns_line(line: str) -> str | None:
     return parts[-1]
 
 
-def _parse_stat_line(line: str, camera_dir: str) -> RemotePhoto | None:
+def _parse_stat_line(line: str, camera_dir: str, serial: str) -> RemotePhoto | None:
     """Parse ``<mtime> <size> <name>`` from the remote stat output, skipping non-photos."""
     parts = line.split(" ", 2)
     if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
@@ -322,4 +337,6 @@ def _parse_stat_line(line: str, camera_dir: str) -> RemotePhoto | None:
     name = parts[2].strip()
     if not name.lower().endswith(PHOTO_EXTENSIONS):
         return None
-    return RemotePhoto(path=posixpath.join(camera_dir, name), modified=datetime.fromtimestamp(int(parts[0])), size=int(parts[1]))
+    return RemotePhoto(
+        path=posixpath.join(camera_dir, name), modified=datetime.fromtimestamp(int(parts[0])), size=int(parts[1]), device_serial=serial
+    )

@@ -169,6 +169,9 @@ QProgressBar::chunk { background: %(accent)s; border-radius: 6px; }
 QStatusBar { background: %(panel)s; border-top: 1px solid %(border)s; padding: 2px 10px; }
 QStatusBar::item { border: none; }
 QLabel#statusText { padding: 4px 0; }
+QProgressBar#exportProgress { background: %(panel2)s; border: 1px solid %(ok_strong)s; border-radius: 8px;
+    max-height: 64px; color: %(text)s; font-weight: 700; font-size: 11pt; }
+QProgressBar#exportProgress::chunk { background: %(ok_bg)s; border-radius: 7px; }
 QProgressBar#statusProgress { background: %(divider)s; border: none; border-radius: 3px; margin: 0 6px; }
 QProgressBar#statusProgress::chunk { background: %(accent)s; border-radius: 3px; }
 QLabel[status="error"] { color: %(warn_text)s; font-weight: 600; }

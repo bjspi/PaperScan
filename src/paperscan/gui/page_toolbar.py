@@ -14,6 +14,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QToolButton, QWidget
 
 from paperscan.gui.line_icons import LineIcon, line_icon
+from paperscan.session import CROP_STEP
 
 ICON_SIZE = 18
 ICON_COLOR = "#4a5160"
@@ -27,6 +28,8 @@ class PageAction(StrEnum):
     ROTATE_RIGHT = "rotate_right"
     DETECT_EDGES = "detect_edges"
     WHOLE_PHOTO = "whole_photo"
+    SHRINK = "shrink"
+    EXPAND = "expand"
     REMOVE = "remove"
 
 
@@ -34,9 +37,10 @@ class PageAction(StrEnum):
 class _ActionSpec:
     """Icon, label, shortcut and colour of a page action."""
 
-    icon: LineIcon
+    icon: LineIcon | None
     label: str
-    shortcut: str
+    shortcut: str = ""
+    text: str = ""
     color: str = ICON_COLOR
 
 
@@ -45,10 +49,12 @@ ACTIONS: dict[PageAction, _ActionSpec] = {
     PageAction.ROTATE_RIGHT: _ActionSpec(LineIcon.ROTATE_RIGHT, "Rotate right", "Ctrl+R"),
     PageAction.DETECT_EDGES: _ActionSpec(LineIcon.DETECT_EDGES, "Detect edges again", "Ctrl+D"),
     PageAction.WHOLE_PHOTO: _ActionSpec(LineIcon.WHOLE_PHOTO, "Use the whole photo", "Ctrl+Shift+D"),
-    PageAction.REMOVE: _ActionSpec(LineIcon.TRASH, "Remove page from the document", "Del", REMOVE_COLOR),
+    PageAction.SHRINK: _ActionSpec(None, f"Move edges inward by {CROP_STEP:.2%} per side", text=f"−{CROP_STEP:.2%}"),
+    PageAction.EXPAND: _ActionSpec(None, "Move edges outward by one step", text=f"+{CROP_STEP:.2%}"),
+    PageAction.REMOVE: _ActionSpec(LineIcon.TRASH, "Remove page from the document", "Del", color=REMOVE_COLOR),
 }
 #: Actions separated from the others in the bar.
-_GROUP_STARTS = {PageAction.DETECT_EDGES, PageAction.REMOVE}
+_GROUP_STARTS = {PageAction.DETECT_EDGES, PageAction.SHRINK, PageAction.REMOVE}
 
 
 class PageToolbar(QFrame):
@@ -60,7 +66,6 @@ class PageToolbar(QFrame):
         """Create the buttons and the shortcut actions."""
         super().__init__(parent)
         self.setObjectName("pageToolbar")
-        self._buttons: dict[PageAction, QToolButton] = {}
         self.actions_for_window: list[QAction] = []
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 4)
@@ -68,34 +73,28 @@ class PageToolbar(QFrame):
         layout.addStretch(1)
         for action, spec in ACTIONS.items():
             if action in _GROUP_STARTS:
-                layout.addSpacing(14)
-            layout.addWidget(self._button(action, spec))
-            self.actions_for_window.append(self._shortcut(action, spec))
+                layout.addSpacing(6)
+            command = QAction(spec.label, self)
+            if spec.icon is not None:
+                command.setIcon(line_icon(spec.icon, spec.color, ICON_SIZE))
+            if spec.text:
+                command.setIconText(spec.text)
+                command.setToolTip(spec.label)
+            if spec.shortcut:
+                command.setShortcut(QKeySequence(spec.shortcut))
+                command.setToolTip(f"{spec.label} ({spec.shortcut})")
+            command.triggered.connect(lambda _checked=False, action=action: self.action_requested.emit(action))
+            self.actions_for_window.append(command)
+            button = QToolButton()
+            button.setObjectName("pageAction")
+            button.setDefaultAction(command)
+            button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            layout.addWidget(button)
         layout.addStretch(1)
         self.set_page_actions_enabled(False)
 
     def set_page_actions_enabled(self, enabled: bool) -> None:
         """Enable buttons and shortcuts when a page is shown."""
-        for button in self._buttons.values():
-            button.setEnabled(enabled)
         for action in self.actions_for_window:
             action.setEnabled(enabled)
-
-    def _button(self, action: PageAction, spec: _ActionSpec) -> QToolButton:
-        """Return an icon button for ``action``."""
-        button = QToolButton()
-        button.setObjectName("pageAction")
-        button.setIcon(line_icon(spec.icon, spec.color, ICON_SIZE))
-        button.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
-        button.setToolTip(f"{spec.label} ({spec.shortcut})")
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.clicked.connect(lambda: self.action_requested.emit(action))
-        self._buttons[action] = button
-        return button
-
-    def _shortcut(self, action: PageAction, spec: _ActionSpec) -> QAction:
-        """Return a window action with the keyboard shortcut of ``action``."""
-        window_action = QAction(line_icon(spec.icon, spec.color, ICON_SIZE), spec.label, self)
-        window_action.setShortcut(QKeySequence(spec.shortcut))
-        window_action.triggered.connect(lambda: self.action_requested.emit(action))
-        return window_action

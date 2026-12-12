@@ -185,14 +185,16 @@ class CornerEditor(QGraphicsView):
         self.set_quad(quad)
         self._fit()
 
-    def set_detail_image(self, rgb: np.ndarray, scale: float) -> None:
+    def set_detail_image(self, image: QImage, scale: float) -> None:
         """Use the full-resolution photo for the loupe; ``scale`` = detail pixels per preview pixel."""
-        self._detail_image = to_qimage(rgb)
+        self._detail_image = image
         self._detail_scale = scale
 
     def clear_page(self) -> None:
         """Show nothing."""
         self.scene().clear()
+        self._preview_image = QImage()
+        self._detail_image = QImage()
         self._corners, self._edges = [], []
         self._outline = None
         self._loupe.hide()

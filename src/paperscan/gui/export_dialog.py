@@ -263,7 +263,7 @@ class ExportDialog(QDialog):
 
     def delete_from_phone(self) -> bool:
         """Return whether the imported phone photos should be deleted after saving."""
-        return self._delete_from_phone.isVisible() and self._delete_from_phone.isChecked()
+        return self._delete_from_phone.isChecked()
 
     def open_after(self) -> bool:
         """Return whether the PDFs should be opened after saving."""

@@ -1,4 +1,4 @@
-"""Main window: one document at a time, from photos to a saved PDF.
+"""Main window: one or more documents, from photos to a saved PDF.
 
 The window wires widgets to the :class:`DocumentSession` and runs every slow
 step (loading, detection, previews, phone access, export) as a background task.
@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtCore import QByteArray, QPoint, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QToolBar,
@@ -75,6 +76,7 @@ log = logging.getLogger(__name__)
 
 #: Delay before re-rendering the preview after an edit, in milliseconds.
 PREVIEW_DEBOUNCE_MS = 120
+WINDOW_GEOMETRY = "main/geometry"
 TOOLBAR_ICON_SIZE = 18
 TOOLBAR_ICON_COLOR = "#3a4049"
 BRAND_ICON_SIZE = 22
@@ -140,15 +142,6 @@ class _SaveOutcome:
     error: str = ""
 
 
-@dataclass(frozen=True)
-class _PreviewResult:
-    """A rendered preview tagged with the request it answers."""
-
-    generation: int
-    index: int
-    image: Any  # QImage, created in the worker
-
-
 class MainWindow(QMainWindow):
     """Collects pages, lets the user edit them and exports one PDF."""
 
@@ -156,15 +149,15 @@ class MainWindow(QMainWindow):
         """Build the window for an empty document."""
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1400, 860)
+        self._window_state = QSettings(str(store.path.with_name("window.ini")), QSettings.Format.IniFormat)
         self.setAcceptDrops(True)
         self._store = store
         self._settings = settings
         self._session = DocumentSession(settings.default_filter)
         self._current = -1
         self._preview_generation = 0
-        #: Generation whose final-quality preview is on screen (quick previews must not replace it).
-        self._final_shown = -1
+        self._preview_running = False
+        self._thumbnail_pages: list[ScanPage] = []
         self._busy_jobs = 0
         self._cancel_export = threading.Event()
         #: Documents as last saved completely; closing or starting over asks only if the pages differ.
@@ -174,6 +167,9 @@ class MainWindow(QMainWindow):
         self._preview_timer.timeout.connect(self._render_current_preview)
         self._build_ui()
         self._update_actions()
+        geometry = self._window_state.value(WINDOW_GEOMETRY)
+        if not isinstance(geometry, QByteArray) or not self.restoreGeometry(geometry):
+            self.resize(QSize(1400, 860).boundedTo(self.screen().availableSize()))
 
     # --- Construction ---------------------------------------------------------------------------
 
@@ -221,7 +217,11 @@ class MainWindow(QMainWindow):
     def _build_side_panel(self) -> QVBoxLayout:
         """Filter, output and workflow panels stacked on the right."""
         self._filters = FilterPanel()
-        self._filters.setFixedWidth(FILTER_PANEL_WIDTH)
+        filter_area = QScrollArea()
+        filter_area.setFixedWidth(FILTER_PANEL_WIDTH)
+        filter_area.setWidgetResizable(True)
+        filter_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        filter_area.setWidget(self._filters)
         self._filters.settings_changed.connect(self._filter_edited)
         self._filters.compare_requested.connect(self._compare_filters)
         self._filters.show_settings(self._session.shared_filter, own_filter=False)
@@ -233,7 +233,7 @@ class MainWindow(QMainWindow):
         self._workflow.setFixedWidth(FILTER_PANEL_WIDTH)
         self._workflow.create_requested.connect(self._export)
         side = QVBoxLayout()
-        side.addWidget(self._filters, 1)
+        side.addWidget(filter_area, 1)
         side.addWidget(self._output)
         side.addWidget(self._workflow)
         return side
@@ -287,6 +287,9 @@ class MainWindow(QMainWindow):
         """Status text, progress bar and cancel button."""
         self._status = QLabel("Ready")
         self._status.setObjectName("statusText")
+        self._status.setTextFormat(Qt.TextFormat.PlainText)
+        self._status.setMinimumWidth(0)
+        self._status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._progress = QProgressBar()
         self._progress.setObjectName("statusProgress")
         self._progress.setRange(0, PROGRESS_STEPS)
@@ -331,15 +334,23 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 - Qt API
         """Accept dropped files and folders."""
-        if event.mimeData().hasUrls():
+        if not self._busy_jobs and any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt API
         """Add dropped photos (folders are expanded)."""
+        if self._busy_jobs:
+            event.ignore()
+            return
         paths: list[Path] = []
         for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
             path = Path(url.toLocalFile())
-            paths.extend(photos_in_folder(path) if path.is_dir() else [path] if is_photo(path) else [])
+            if path.is_dir():
+                paths.extend(photos_in_folder(path))
+            elif is_photo(path):
+                paths.append(path)
         self._load_paths(paths)
 
     def _import_from_phone(self) -> None:
@@ -377,9 +388,10 @@ class MainWindow(QMainWindow):
         client = settings.phone.adb_client()
         import_dir = Path(settings.import_dir).expanduser()
         dialog = PhoneDialog(photos, lambda photo: client.thumbnail(photo, import_dir, PHONE_THUMBNAIL_EDGE), self)
-        if not dialog.exec() or not dialog.selected_photos():
+        chosen = dialog.selected_photos() if dialog.exec() else []
+        dialog.deleteLater()
+        if not chosen:
             return
-        chosen = dialog.selected_photos()
 
         def work(progress: Callable[[str, float], None]) -> list[tuple[Path, RemotePhoto]]:
             pulled = []
@@ -411,19 +423,18 @@ class MainWindow(QMainWindow):
         for page in pages:
             self._session.add(page)
         self._refresh_strip()
-        for index in range(first_new, len(self._session)):
-            self._render_thumbnail(index)
         self._select_page(first_new)
 
     # --- Editing --------------------------------------------------------------------------------
 
     def _select_page(self, index: int) -> None:
         """Show page ``index`` in the editor, filter panel and preview."""
-        self._preview_generation += 1  # previews still being rendered belong to the page shown before
+        self._preview.clear_image()
         if not 0 <= index < len(self._session):
             self._current = -1
             self._editor.clear_page()
-            self._preview.clear_image()
+            self._preview_generation += 1
+            self._thumbnail_pages.clear()
             self._update_actions()
             return
         self._current = index
@@ -434,14 +445,14 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._schedule_preview()
         source = entry.page.source
-        start_task(lambda _progress: full_photo(entry), lambda photo: self._detail_ready(source, photo), self._task_failed)
+        start_task(lambda _progress: to_qimage(full_photo(entry)), lambda photo: self._detail_ready(source, photo), self._task_failed)
 
-    def _detail_ready(self, source: Path, photo: object) -> None:
+    def _detail_ready(self, source: Path, photo: QImage) -> None:
         """Give the loupe the full-resolution photo if its page is still shown (pages may have moved)."""
         if self._current < 0 or self._session.page(self._current).page.source != source:
             return
         entry = self._session.page(self._current)
-        self._editor.set_detail_image(photo, 1 / entry.preview_scale)  # type: ignore[arg-type]
+        self._editor.set_detail_image(photo, 1 / entry.preview_scale)
 
     def _quad_edited(self, preview_quad: Quad) -> None:
         """Store the dragged outline in source coordinates."""
@@ -457,9 +468,6 @@ class MainWindow(QMainWindow):
             self._session.follow_shared_filter(self._current)
         self._session.set_filter(self._current if self._current >= 0 else None, settings, only_this_page=only_this_page)
         self._schedule_preview()
-        if not only_this_page:
-            for index in range(len(self._session)):
-                self._render_thumbnail(index)
 
     def _page_action(self, action: PageAction) -> None:
         """Run an action on the current page."""
@@ -468,6 +476,8 @@ class MainWindow(QMainWindow):
             PageAction.ROTATE_RIGHT: lambda: self._rotate(clockwise=True),
             PageAction.DETECT_EDGES: self._detect_again,
             PageAction.WHOLE_PHOTO: self._use_full_photo,
+            PageAction.SHRINK: lambda: self._resize_outline(inward=True),
+            PageAction.EXPAND: lambda: self._resize_outline(inward=False),
             PageAction.REMOVE: self._remove_page,
         }
         handlers[action]()
@@ -519,17 +529,28 @@ class MainWindow(QMainWindow):
             self._session.rotate(self._current, clockwise)
             self._schedule_preview()
 
+    def _resize_outline(self, *, inward: bool) -> None:
+        """Nudge the outline without rebuilding the editor or resetting the zoom."""
+        self._session.resize_outline(self._current, inward=inward)
+        self._show_outline()
+
+    def _show_outline(self) -> None:
+        """Reflect the stored, clamped outline in both views."""
+        entry = self._session.page(self._current)
+        self._editor.set_quad(entry.page.edit.quad.scaled(entry.preview_scale))
+        self._schedule_preview()
+
     def _detect_again(self) -> None:
         """Re-run border detection on the current page."""
         if self._current >= 0:
             self._session.reset_quad(self._current, self._settings)
-            self._select_page(self._current)
+            self._show_outline()
 
     def _use_full_photo(self) -> None:
         """Use the whole photo as the page (no cropping)."""
         if self._current >= 0:
             self._session.full_quad(self._current)
-            self._select_page(self._current)
+            self._show_outline()
 
     def _remove_page(self) -> None:
         """Remove the current page."""
@@ -537,16 +558,12 @@ class MainWindow(QMainWindow):
             return
         self._session.remove(self._current)
         self._refresh_strip()
-        for index in range(len(self._session)):
-            self._render_thumbnail(index)
         self._select_page(min(self._current, len(self._session) - 1))
 
     def _move_page(self, source: int, target: int) -> None:
         """Reorder pages after a drag in the strip."""
         self._session.move(source, target)
         self._refresh_strip()
-        for index in range(len(self._session)):
-            self._render_thumbnail(index)
         self._select_page(target)
 
     def _new_document(self) -> None:
@@ -588,55 +605,53 @@ class MainWindow(QMainWindow):
 
     def _schedule_preview(self) -> None:
         """Re-render the current preview shortly (coalesces fast edits)."""
-        self._preview_timer.start()
-
-    def _render_current_preview(self) -> None:
-        """Render a quick preview, then the final-quality one; stale results are dropped."""
         if self._current < 0:
             return
         self._preview_generation += 1
-        generation, index, entry = self._preview_generation, self._current, self._session.page(self._current)
+        self._preview.rendering()
+        self._preview_timer.start()
+
+    def _render_current_preview(self) -> None:
+        """Run at most one full render. Edits replace the pending request."""
+        if self._current < 0 or self._preview_running:
+            return
+        self._preview_running = True
+        generation = self._preview_generation
+        entry = self._session.page(self._current)
         max_edge = self._settings.max_edge or None
-        start_task(
-            lambda _progress: _PreviewResult(generation, index, to_qimage(render_preview(entry))),
-            self._quick_preview_ready,
-            self._task_failed,
-        )
-        start_task(
-            lambda _progress: _PreviewResult(generation, index, to_qimage(render_final(entry, max_edge))),
-            self._final_preview_ready,
-            self._task_failed,
-        )
 
-    def _quick_preview_ready(self, result: _PreviewResult) -> None:
-        """Show the fast preview unless the final one (or a newer request) already arrived."""
-        if result.generation != self._preview_generation or self._final_shown == result.generation:
-            return
-        pixmap = image_to_pixmap(result.image)
-        self._preview.set_image(pixmap)
-        self._strip.set_thumbnail(result.index, pixmap)
+        def finished(result: QImage | Exception) -> None:
+            self._preview_running = False
+            if generation != self._preview_generation:
+                if not self._preview_timer.isActive():
+                    self._render_current_preview()
+                return
+            if isinstance(result, Exception):
+                self._preview.clear_image()
+                self._task_failed(result)
+                return
+            self._preview.set_image(image_to_pixmap(result))
 
-    def _final_preview_ready(self, result: _PreviewResult) -> None:
-        """Replace the quick preview with the export-quality rendering."""
-        if result.generation != self._preview_generation:
-            return
-        self._final_shown = result.generation
-        self._preview.set_image(image_to_pixmap(result.image))
+        start_task(lambda _progress: to_qimage(render_final(entry, max_edge)), finished, finished)
+        self._refresh_thumbnails()
+
+    def _refresh_thumbnails(self) -> None:
+        """Render only changed rows, after the same debounce as the preview."""
+        pages = self._session.scan_pages()
+        for index, page in enumerate(pages):
+            if index >= len(self._thumbnail_pages) or page != self._thumbnail_pages[index]:
+                self._render_thumbnail(index)
+        self._thumbnail_pages = pages
 
     def _render_thumbnail(self, index: int) -> None:
-        """Render a page thumbnail in the background."""
+        """Publish the thumbnail only if the page and its edits still match."""
         entry = self._session.page(index)
-        start_task(
-            lambda _progress: (index, entry.page.source, to_qimage(render_preview(entry, max_edge=THUMBNAIL_EDGE))),
-            self._thumbnail_ready,
-            self._task_failed,
-        )
 
-    def _thumbnail_ready(self, result: tuple[int, Path, Any]) -> None:
-        """Show a thumbnail if the page is still at that position."""
-        index, source, image = result
-        if index < len(self._session) and self._session.page(index).page.source == source:
-            self._strip.set_thumbnail(index, image_to_pixmap(image))
+        def ready(image: QImage) -> None:
+            if index < len(self._session) and self._session.page(index).page == entry.page:
+                self._strip.set_thumbnail(index, image_to_pixmap(image))
+
+        start_task(lambda _progress: to_qimage(render_preview(entry, max_edge=THUMBNAIL_EDGE)), ready, self._task_failed)
 
     def _refresh_strip(self) -> None:
         """Match the strip to the session's pages and documents."""
@@ -658,9 +673,10 @@ class MainWindow(QMainWindow):
         self._cancel_export.clear()
         self._cancel.setEnabled(True)
         self._cancel.show()
-        message = "Creating PDF …" if len(job.documents) == 1 else f"Creating {len(job.documents)} PDFs …"
+        label = "Creating PDF" if len(job.documents) == 1 else f"Creating {len(job.documents)} PDFs"
+        self._workflow.start_export(label)
         self._run(
-            message,
+            f"{label} …",
             lambda progress: prepare_documents(job.documents, settings, progress, self._cancel_export),
             lambda drafts: self._review_export(job, drafts),
         )
@@ -688,22 +704,28 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         current = list(drafts)
+        reviewing = True
 
         def ask_ai(index: int, provider: AnalysisProvider) -> None:
             ai_settings = with_setting(settings, "ai.provider.provider", provider)
 
             def reanalysed(new_draft: ExportDraft) -> None:
+                if not reviewing:
+                    return
                 current[index] = new_draft
                 dialog.apply_suggestion(index, suggested_choice(new_draft, settings.file_date_style))
 
             start_task(
                 lambda _progress: reanalyse(current[index], ai_settings),
                 reanalysed,
-                lambda error: dialog.ai_failed(index, str(error)),
+                lambda error: dialog.ai_failed(index, str(error)) if reviewing else None,
             )
 
         dialog.ai_requested.connect(ask_ai)
-        if not dialog.exec():
+        accepted = dialog.exec()
+        reviewing = False
+        dialog.deleteLater()
+        if not accepted:
             self._set_status("Export cancelled")
             return
         request = _SaveRequest(
@@ -711,8 +733,10 @@ class MainWindow(QMainWindow):
         )
         confirmed, choices = list(current), dialog.choices()
         self._remember_export_choices(request.output_dir, open_after=request.open_after)
+        label = "Saving PDF" if len(confirmed) == 1 else f"Saving {len(confirmed)} PDFs"
+        self._workflow.start_export(label)
         self._run(
-            "Saving PDF …" if len(confirmed) == 1 else f"Saving {len(confirmed)} PDFs …",
+            f"{label} …",
             lambda progress: _write_documents(confirmed, choices, request.output_dir, progress),
             lambda outcome: self._documents_saved(request, outcome),
         )
@@ -733,7 +757,7 @@ class MainWindow(QMainWindow):
         targets = outcome.targets
         if outcome.error:
             self._show_error(outcome.error)
-        if targets:
+        elif targets:
             self._set_status(f"Saved: {targets[0]}" if len(targets) == 1 else f"Saved {len(targets)} PDFs in {request.output_dir}")
         if request.open_after:
             for target in targets:
@@ -762,6 +786,8 @@ class MainWindow(QMainWindow):
             "Delete from phone",
             f"Permanently delete these {len(photos)} photo(s) from the phone?\n\n{names}\n\n"
             "They do not go to the gallery's trash. Local copies in the import folder are kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -795,6 +821,8 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self._show_error(f"Settings could not be saved: {exc}")
             return
+        if settings.max_edge != self._settings.max_edge:
+            self._schedule_preview()
         self._settings = settings
         log.info("Settings saved")
         self._output.show_values(settings.max_edge, settings.jpeg.quality)
@@ -872,7 +900,9 @@ class MainWindow(QMainWindow):
 
     def _show_progress(self, message: str, fraction: float) -> None:
         """Update the status bar; the percentage goes into the text, the bar stays slim."""
-        self._set_status(f"{message} · {fraction:.0%}")
+        if self._cancel.isVisible() and self._cancel_export.is_set():
+            return
+        self._set_status(message, fraction=fraction)
         if self._progress.maximum() == 0:
             self._progress.setRange(0, PROGRESS_STEPS)
         self._progress.setValue(round(fraction * PROGRESS_STEPS))
@@ -888,9 +918,10 @@ class MainWindow(QMainWindow):
         self._status.setToolTip(message)
         QMessageBox.warning(self, APP_NAME, f"{message}\n\nDetails are in the log file:\n{LOG_FILE}")
 
-    def _set_status(self, text: str, *, error: bool = False) -> None:
+    def _set_status(self, text: str, *, error: bool = False, fraction: float | None = None) -> None:
         """Show ``text`` in the status bar, highlighted for errors."""
-        self._status.setText(text)
+        self._workflow.show_status(text, error=error, fraction=fraction)
+        self._status.setText(text if fraction is None else f"{text} · {fraction:.0%}")
         if not error:
             self._status.setToolTip("")
         set_style_state(self._status, "status", "error" if error else "normal")
@@ -922,6 +953,11 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._cancel_export.set()
+        self._preview_timer.stop()
+        self._current = -1
+        self._preview_generation += 1
+        self._window_state.setValue(WINDOW_GEOMETRY, self.saveGeometry())
+        self._window_state.sync()
         super().closeEvent(event)
 
 
@@ -936,6 +972,7 @@ def _write_documents(
             targets.append(write_export(draft, choice, output_dir))
         except OSError as exc:
             return _SaveOutcome(targets=targets, error=f"Saving {choice.file_name} failed: {exc}")
+    progress("Saved", 1.0)
     return _SaveOutcome(targets=targets)
 
 

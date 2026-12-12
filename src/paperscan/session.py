@@ -4,8 +4,8 @@ Usually a session is one document (five photos of a heating bill). The user can
 start a new document at any page, so one import can become several PDFs; each
 document is a run of neighbouring pages. Pages share one filter by default (all
 treated the same); a page can opt out with its own filter. Each page keeps a
-downscaled copy of its photo so previews render fast; the full photo is only
-reloaded for the export.
+downscaled copy for the editor and thumbnails. A small cache serves the loupe
+and full-quality previews.
 """
 
 from __future__ import annotations
@@ -24,11 +24,14 @@ from paperscan.capture.photo_files import load_photo
 from paperscan.imaging.border_detection import detect_page
 from paperscan.imaging.filters import FilterSettings
 from paperscan.imaging.geometry import Quad, limit_long_edge
-from paperscan.pipeline import PageEdit, ScanPage, open_page, render_page
+from paperscan.pipeline import PageEdit, ScanPage, page_from_photo, render_page
 from paperscan.settings import AppSettings
 
-#: Long edge of the in-memory working copy used for editing and quick previews.
+#: Long edge of the working copy used for editing and thumbnails.
 PREVIEW_EDGE = 1400
+#: Fraction trimmed from each side of the current outline.
+CROP_STEP = 0.0025
+CROP_FACTOR = 1 - 2 * CROP_STEP
 #: Full-resolution photos kept in memory for final-quality previews (about 36 MB each).
 FULL_PHOTO_CACHE_SIZE = 3
 
@@ -61,13 +64,14 @@ class SessionPage:
 
 def load_session_page(path: Path, settings: AppSettings, remote: RemotePhoto | None = None) -> SessionPage:
     """Load a photo, detect its outline and build the preview copy (runs in a worker)."""
-    page = open_page(path, settings)
-    preview = limit_long_edge(load_photo(path), PREVIEW_EDGE)
+    rgb = _full_photo(path, path.stat().st_mtime_ns)
+    page = page_from_photo(path, rgb, settings)
+    preview = limit_long_edge(rgb, PREVIEW_EDGE)
     return SessionPage(page=page, preview_rgb=preview, remote=remote)
 
 
 @lru_cache(maxsize=FULL_PHOTO_CACHE_SIZE)
-def _full_photo(path: Path) -> np.ndarray:
+def _full_photo(path: Path, _modified_ns: int) -> np.ndarray:
     """Load and keep the full-resolution photos of the most recently viewed pages."""
     photo = load_photo(path)
     photo.setflags(write=False)
@@ -76,12 +80,13 @@ def _full_photo(path: Path) -> np.ndarray:
 
 def full_photo(entry: SessionPage) -> np.ndarray:
     """Return the full-resolution photo of a page (cached for the most recent pages)."""
-    return _full_photo(entry.page.source)
+    path = entry.page.source
+    return _full_photo(path, path.stat().st_mtime_ns)
 
 
 def render_final(entry: SessionPage, max_edge: int | None) -> np.ndarray:
     """Render the page exactly as the export will: from the full photo at the output size."""
-    return render_page(_full_photo(entry.page.source), entry.page.edit, max_edge)
+    return render_page(full_photo(entry), entry.page.edit, max_edge)
 
 
 def render_preview(entry: SessionPage, max_edge: int | None = None) -> np.ndarray:
@@ -205,6 +210,11 @@ class DocumentSession:
     def set_quad(self, index: int, quad: Quad) -> None:
         """Set the page outline (source pixel coordinates)."""
         self._update_edit(index, quad=quad.clamped(self._pages[index].page.width, self._pages[index].page.height))
+
+    def resize_outline(self, index: int, *, inward: bool) -> None:
+        """Nudge all four edges together in source coordinates, bounded by the photo."""
+        quad = self._pages[index].page.edit.quad
+        self.set_quad(index, quad.resized_about_center(CROP_FACTOR if inward else 1 / CROP_FACTOR))
 
     def reset_quad(self, index: int, settings: AppSettings) -> Quad:
         """Run the border detection again on the preview copy and return the new outline."""

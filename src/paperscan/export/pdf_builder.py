@@ -61,8 +61,11 @@ def build_pdf(pages: list[PdfPage], metadata: PdfMetadata, target: Path) -> None
     """
     data = _pdf_bytes(pages, metadata)
     target.parent.mkdir(parents=True, exist_ok=True)
+    # The name may have been taken by another export since unique_path ran.
+    file = target.open("xb")
     try:
-        target.write_bytes(data)
+        with file:
+            file.write(data)
     except OSError:
         target.unlink(missing_ok=True)
         raise
