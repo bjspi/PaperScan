@@ -27,6 +27,9 @@ jobs:
         with:
           # Read the annotated tag and find the previous release for the comparison link.
           fetch-depth: 0
+      - name: Restore the annotated tag
+        # actions/checkout replaces it with the bare commit, which loses the release notes.
+        run: git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
