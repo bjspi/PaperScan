@@ -199,7 +199,7 @@ No test needs Tesseract, adb, a model, network or personal data.
 
 * `.github/workflows/ci.yml` — ruff, mypy and pytest (Windows, macOS, Linux) on every push to
   `main` and on pull requests.
-* `.github/workflows/release.yml` — on an annotated tag `vX.Y.Z`: runs the same CI, checks that the
+* `.github/workflows/release.yml` — on an annotated tag `vX.Y.Z`: runs the same CI without macOS, checks that the
   tag matches `paperscan.__version__`, builds wheel and sdist and publishes a GitHub release whose
   notes come directly from the annotated tag plus a link comparing it to the previous release.
   Use `git tag -a vX.Y.Z --cleanup=verbatim -F notes.md` to preserve Markdown headings.
