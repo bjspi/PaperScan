@@ -34,6 +34,7 @@ MODE_LABELS: dict[FilterMode, str] = {
     FilterMode.BLACK_WHITE: "B/W",
 }
 CUSTOM_PRESET = "Custom"
+ONE_PAGE_SCOPE = "Only this page"
 #: Value label of black/white points left on automatic.
 AUTO_TEXT = "auto"
 SECTION_SPACING = 14
@@ -116,8 +117,8 @@ class _SliderRow:
 class FilterPanel(QGroupBox):
     """Edits a :class:`FilterSettings` value and emits every change."""
 
-    settings_changed = Signal(object, bool)  # FilterSettings, only_this_page
-    #: "Only this page" was switched off: the page follows the shared filter again.
+    settings_changed = Signal(object, bool)  # FilterSettings, only the selected page(s)
+    #: "Only this page" was switched off: the selected page(s) follow the shared filter again.
     shared_filter_requested = Signal()
     compare_requested = Signal()
 
@@ -143,7 +144,7 @@ class FilterPanel(QGroupBox):
             sliders.addWidget(self._build_slider_row(spec))
         layout.addLayout(sliders)
         layout.addStretch(1)
-        self._only_this_page = ToggleSwitch("Only this page")
+        self._only_this_page = ToggleSwitch(ONE_PAGE_SCOPE)
         self._only_this_page.setToolTip("By default every page of the document uses the same filter.")
         self._only_this_page.toggled.connect(self._page_scope_changed)
         layout.addWidget(self._only_this_page)
@@ -160,6 +161,10 @@ class FilterPanel(QGroupBox):
         self._update_visibility(settings.mode)
         self._show_matching_preset(settings)
         self._loading = False
+
+    def show_selected_count(self, count: int) -> None:
+        """Name the pages the scope switch stands for."""
+        self._only_this_page.setText(f"Only these {count} pages" if count > 1 else ONE_PAGE_SCOPE)
 
     # --- Construction ---------------------------------------------------------------------------
 

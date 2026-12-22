@@ -9,12 +9,14 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from paperscan.gui import main_window
 from paperscan.gui.export_dialog import ExportDialog
 from paperscan.gui.main_window import MainWindow
 from paperscan.imaging.filters import FilterMode, FilterSettings
+from paperscan.imaging.geometry import Rotation
 from paperscan.settings import AppSettings, SettingsStore, with_setting
 
 TIMEOUT_SECONDS = 20
@@ -94,6 +96,91 @@ def test_undo_brings_back_a_removed_page_with_its_edits(window: MainWindow, docu
     window._actions["undo"].trigger()
     assert window._session.scan_pages() != edited
     assert not window._actions["undo"].isEnabled()
+
+
+def _click_page(window: MainWindow, row: int, modifier: Qt.KeyboardModifier = NO_KEY) -> None:
+    strip = window._strip
+    strip.scrollToItem(strip.item(row))
+    QTest.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, modifier, strip.visualItemRect(strip.item(row)).center())
+
+
+def test_filter_changes_apply_to_the_selected_pages(window: MainWindow, document_photo_file: Path) -> None:
+    for _ in range(4):
+        _load(window, document_photo_file)
+    document, bw, photo = FilterMode.DOCUMENT, FilterMode.BLACK_WHITE, FilterMode.PHOTO
+    panel = window._filters
+
+    def choose(mode: FilterMode) -> None:
+        panel._mode_group.button(list(FilterMode).index(mode)).click()
+
+    _click_page(window, 1)
+    _click_page(window, 2, Qt.KeyboardModifier.ShiftModifier)
+    assert panel._only_this_page.text() == "Only these 2 pages" and panel._only_this_page.isChecked()
+    assert _modes(window) == [document] * 4
+    choose(bw)
+    assert _modes(window) == [document, bw, bw, document]
+    window._undo()
+    assert _modes(window) == [document] * 4 and window._strip.selected_pages() == [1, 2]
+    choose(bw)
+    panel._only_this_page.setChecked(False)
+    assert _modes(window) == [document] * 4
+    choose(photo)
+    assert _modes(window) == [photo] * 4
+    _click_page(window, 0)
+    assert panel._only_this_page.text() == "Only this page" and not panel._only_this_page.isChecked()
+
+
+def test_selected_pages_rotate_together(window: MainWindow, document_photo_file: Path) -> None:
+    for _ in range(4):
+        _load(window, document_photo_file)
+    strip = window._strip
+
+    def turned() -> list[int]:
+        return [row for row, page in enumerate(window._session.scan_pages()) if page.edit.rotation is Rotation.CW_90]
+
+    _click_page(window, 0)
+    _click_page(window, 2, Qt.KeyboardModifier.ShiftModifier)
+    assert strip.selected_pages() == [0, 1, 2] and window._current == 2
+    window._rotate(clockwise=True)
+    assert turned() == [0, 1, 2]
+    window._undo()
+    assert turned() == [] and strip.selected_pages() == [0, 1, 2]
+    _click_page(window, 2, Qt.KeyboardModifier.ControlModifier)
+    assert strip.selected_pages() == [0, 1] and window._current == 1
+    _click_page(window, 3, Qt.KeyboardModifier.ControlModifier)
+    window._rotate(clockwise=True)
+    assert turned() == [0, 1, 3]
+    window._undo()
+    strip.customContextMenuRequested.disconnect()
+    strip.context_requested.disconnect()
+    strip._context_menu(strip.visualItemRect(strip.item(1)).center())
+    assert strip.selected_pages() == [0, 1, 3] and window._current == 1
+    window._remove_page()
+    assert strip.selected_pages() == [1]
+
+
+def test_photo_turns_with_the_page_and_its_corners_stay_draggable(window: MainWindow, document_photo_file: Path) -> None:
+    _load(window, document_photo_file)
+    editor = window._editor
+    before = window._session.page(0).page.edit.quad
+    window._rotate(clockwise=True)
+    shown = editor.mapFromScene(editor.sceneRect()).boundingRect()
+    assert shown.width() > shown.height()
+    assert editor.viewport().rect().adjusted(-1, -1, 1, 1).contains(shown)
+    assert window._session.page(0).page.edit.quad == before
+    # The photo's top left corner is now at the top right; dragging it down moves it right in the photo.
+    corner = editor.mapFromScene(editor._corners[0].pos())
+    assert corner.x() > editor.viewport().rect().center().x()
+    QTest.mousePress(editor.viewport(), Qt.MouseButton.LeftButton, NO_KEY, corner)
+    QTest.mouseMove(editor.viewport(), corner + QPoint(0, 20))
+    QTest.mouseRelease(editor.viewport(), Qt.MouseButton.LeftButton, NO_KEY, corner + QPoint(0, 20))
+    after = window._session.page(0).page.edit.quad
+    assert after.points[0].x > before.points[0].x + 10
+    assert abs(after.points[0].y - before.points[0].y) < 5
+    window._undo()
+    window._undo()
+    shown = editor.mapFromScene(editor.sceneRect()).boundingRect()
+    assert shown.height() > shown.width()
 
 
 def test_page_dropped_between_two_pages_lands_there(window: MainWindow, document_photo_file: Path) -> None:

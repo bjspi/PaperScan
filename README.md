@@ -153,7 +153,7 @@ Running it again is safe; `git pull` and a rerun update the app.
 
 ```bash
 pipx install "paperscan[all] @ git+https://github.com/bjspi/PaperScan"
-pipx install "paperscan[all] @ git+https://github.com/bjspi/PaperScan@v0.5.0"   # a fixed release
+pipx install "paperscan[all] @ git+https://github.com/bjspi/PaperScan@v0.5.1"   # a fixed release
 paperscan setup      # Tesseract (+ languages), cjpegli, adb
 paperscan doctor     # tools, model and connected phone
 ```
@@ -181,11 +181,11 @@ position and maximized state.
 | Area | What you do there |
 | --- | --- |
 | Header | *From phone*, *Add photos*, *Add folder* (or drop files), *Compare filters*, *Undo* (Ctrl+Z, takes back edits and removed pages); on the right *New document*, *Settings* |
-| Page strip | Thumbnails of all pages; drag to reorder, right-click for page actions and to start a new document (each document becomes its own PDF) |
-| Page actions | Rotate left/right (Ctrl+L / Ctrl+R), detect edges again (Ctrl+D), whole photo (Ctrl+Shift+D), remove page (Del). **−0.25%** trims about 0.25% on each side of the current outline. **+0.25%** expands it by one step, up to the photo boundary. |
-| Left view | The photo with the detected outline — drag corners or whole edges; a magnifier shows the spot |
+| Page strip | Thumbnails of all pages; select several with Shift or Ctrl to rotate or filter them together, drag to reorder, right-click for page actions and to start a new document (each document becomes its own PDF) |
+| Page actions | Rotate left/right (Ctrl+L / Ctrl+R, all selected pages), detect edges again (Ctrl+D), whole photo (Ctrl+Shift+D), remove page (Del). **−0.25%** trims about 0.25% on each side of the current outline. **+0.25%** expands it by one step, up to the photo boundary. |
+| Left view | The photo with the detected outline, turned like the page — drag corners or whole edges; a magnifier shows the spot |
 | Right view | **Fit** shows the whole page. **100%** shows one screen pixel per output pixel. Zoom with the wheel or **− / +** and drag to pan. Filter changes preserve the inspected area. |
-| Filter | Preset, mode, gray, fine-tuning sliders; applies to all pages unless *Only this page*. The filter of the last saved PDF is the default next time (also for the CLI). |
+| Filter | Preset, mode, gray, fine-tuning sliders; applies to all pages unless *Only this page*, or to the selected pages if there are several. The filter of the last saved PDF is the default next time (also for the CLI). |
 | Output | Longest page edge and JPEG quality, saved immediately |
 | Workflow | OCR and AI status, page count and **Create PDF** (Ctrl+S). During preparation and saving the button shows progress for that phase, with the current step just above it. |
 

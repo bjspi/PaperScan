@@ -3,14 +3,29 @@
 The photo shows four draggable corners and four draggable edges; an edge moves
 parallel to itself, taking both of its corners along. While dragging, a loupe
 shows the spot under the cursor magnified (from the full-resolution photo once
-it is available), so the paper corner can be hit exactly.
+it is available), so the paper corner can be hit exactly. The view is turned like the
+page; the outline itself stays in the coordinates of the unrotated photo.
 """
 
 from __future__ import annotations
 
+from math import hypot
+
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QResizeEvent
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QResizeEvent,
+    QTransform,
+)
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
@@ -24,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from paperscan.gui.images import to_qimage
-from paperscan.imaging.geometry import CORNER_COUNT, Point, Quad
+from paperscan.imaging.geometry import CORNER_COUNT, Point, Quad, Rotation
 
 #: Handle radius in screen pixels (independent of zoom).
 HANDLE_RADIUS = 11
@@ -92,14 +107,15 @@ class _EdgeHandle(QGraphicsPathItem):
         self.setAcceptHoverEvents(True)
         self.setZValue(2)
 
-    def update_shape(self, start: QPointF, end: QPointF, scale: float) -> None:
-        """Rebuild the grab area between the two corners (``scale``: scene units per screen pixel)."""
+    def update_shape(self, start: QPointF, end: QPointF, view: QTransform) -> None:
+        """Rebuild the grab area between the two corners (``view``: scene to screen)."""
         line = QPainterPath(start)
         line.lineTo(end)
         stroker = QPainterPathStroker()
-        stroker.setWidth(EDGE_GRAB_WIDTH * scale)
+        stroker.setWidth(EDGE_GRAB_WIDTH / hypot(view.m11(), view.m12()))
         self.setPath(stroker.createStroke(line))
-        horizontal = abs(end.x() - start.x()) >= abs(end.y() - start.y())
+        on_screen = view.map(end) - view.map(start)
+        horizontal = abs(on_screen.x()) >= abs(on_screen.y())
         self.setCursor(Qt.CursorShape.SizeVerCursor if horizontal else Qt.CursorShape.SizeHorCursor)
 
     def hoverEnterEvent(self, event: object) -> None:  # noqa: N802 - Qt API
@@ -155,6 +171,7 @@ class CornerEditor(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._image_rect = QRectF()
+        self._rotation = Rotation.NONE
         self._corners: list[_CornerHandle] = []
         self._edges: list[_EdgeHandle] = []
         self._outline: QGraphicsPolygonItem | None = None
@@ -169,8 +186,8 @@ class CornerEditor(QGraphicsView):
 
     # --- Page -----------------------------------------------------------------------------------
 
-    def show_page(self, rgb: np.ndarray, quad: Quad) -> None:
-        """Display ``rgb`` with the outline ``quad`` (preview pixel coordinates)."""
+    def show_page(self, rgb: np.ndarray, quad: Quad, rotation: Rotation) -> None:
+        """Display ``rgb`` turned by ``rotation`` with the outline ``quad`` (unrotated preview pixel coordinates)."""
         scene = self.scene()
         scene.clear()
         self._preview_image = to_qimage(rgb)
@@ -185,6 +202,12 @@ class CornerEditor(QGraphicsView):
         for item in [*self._edges, *self._corners]:
             scene.addItem(item)
         self.set_quad(quad)
+        self.set_rotation(rotation)
+
+    def set_rotation(self, rotation: Rotation) -> None:
+        """Turn the view of the photo clockwise by ``rotation``."""
+        self._rotation = rotation
+        self.setTransform(QTransform().rotate(rotation))
         self._fit()
 
     def set_detail_image(self, image: QImage, scale: float) -> None:
@@ -235,9 +258,8 @@ class CornerEditor(QGraphicsView):
             return
         positions = [handle.pos() for handle in self._corners]
         self._outline.setPolygon(QPolygonF(positions))
-        scale = 1 / self.transform().m11() if self.transform().m11() else 1.0
         for edge, index in zip(self._edges, range(CORNER_COUNT), strict=True):
-            edge.update_shape(positions[index], positions[(index + 1) % CORNER_COUNT], scale)
+            edge.update_shape(positions[index], positions[(index + 1) % CORNER_COUNT], self.transform())
 
     def drag_started(self, position: QPointF) -> None:
         """Show the loupe for the drag."""
@@ -268,13 +290,14 @@ class CornerEditor(QGraphicsView):
         self._loupe.raise_()
 
     def _loupe_crop(self, scene_position: QPointF) -> QImage:
-        """Cut the area around the point from the detail image (or the preview while it loads)."""
+        """Cut the area around the point from the detail image (or the preview while it loads), turned like the view."""
         use_detail = not self._detail_image.isNull()
         image = self._detail_image if use_detail else self._preview_image
         scale = self._detail_scale if use_detail else 1.0
         span = LOUPE_SPAN_PIXELS if use_detail else max(1, round(LOUPE_SPAN_PIXELS / max(self._detail_scale, 1.0)))
         center_x, center_y = round(scene_position.x() * scale), round(scene_position.y() * scale)
-        return image.copy(center_x - span // 2, center_y - span // 2, span, span)
+        crop = image.copy(center_x - span // 2, center_y - span // 2, span, span)
+        return crop.transformed(QTransform().rotate(self._rotation))
 
     def _draw_crosshair(self, pixmap: QPixmap) -> None:
         """Mark the exact point and frame the loupe."""

@@ -89,9 +89,9 @@ lazy module (`importlib.util.LazyLoader`): it runs on the first request, not at 
 | --- | --- |
 | `gui/app.py` | Starts Qt (Fusion style, app icon, Windows taskbar identity, splash screen). |
 | `gui/main_window.py` | Composition root of the GUI: wires panels to the session and runs background jobs. |
-| `gui/page_strip.py` | Thumbnail column with document headers; drag to reorder; right-click menu. |
-| `gui/page_toolbar.py` | `PageAction`s for the current page: icon bar above the editor, shortcuts, context menu. |
-| `gui/corner_editor.py` | Draggable corners and edges, magnifier fed by the full-resolution photo. |
+| `gui/page_strip.py` | Thumbnail column with document headers; Shift/Ctrl selects several pages for rotation and filter changes; drag to reorder; right-click menu. |
+| `gui/page_toolbar.py` | `PageAction`s for the current page (rotation: all selected pages): icon bar above the editor, shortcuts, context menu. |
+| `gui/corner_editor.py` | Draggable corners and edges on the photo (view turned like the page), magnifier fed by the full-resolution photo. |
 | `gui/filter_panel.py` | Presets, mode buttons, gray switch, fine-tuning sliders, page scope. |
 | `gui/output_panel.py` | Longest page edge and JPEG quality, saved immediately. |
 | `gui/workflow_panel.py` | OCR and AI status, page count, export button and progress for preparation and saving. |

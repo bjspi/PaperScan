@@ -208,7 +208,8 @@ class MainWindow(QMainWindow):
         self._page_toolbar = PageToolbar(self._icon_color)
         self._page_toolbar.action_requested.connect(self._page_action)
         self.addActions(self._page_toolbar.actions_for_window)
-        self._strip.page_selected.connect(self._select_page)
+        self._strip.page_selected.connect(self._show_page)
+        self._strip.selection_changed.connect(self._show_filter)
         self._strip.page_moved.connect(self._move_page)
         self._editor = CornerEditor()
         self._editor.quad_changed.connect(self._quad_edited)
@@ -485,6 +486,11 @@ class MainWindow(QMainWindow):
     # --- Editing --------------------------------------------------------------------------------
 
     def _select_page(self, index: int) -> None:
+        """Select only page ``index`` in the strip and show it."""
+        self._strip.select(index)
+        self._show_page(index)
+
+    def _show_page(self, index: int) -> None:
         """Show page ``index`` in the editor, filter panel and preview."""
         self._preview.clear_image()
         if not 0 <= index < len(self._session):
@@ -496,11 +502,24 @@ class MainWindow(QMainWindow):
         self._current = index
         self._detail_requested = False
         entry = self._session.page(index)
-        self._strip.select(index)
-        self._editor.show_page(entry.preview_rgb, entry.page.edit.quad.scaled(entry.preview_scale))
-        self._filters.show_settings(entry.page.edit.filter, entry.own_filter)
+        edit = entry.page.edit
+        self._editor.show_page(entry.preview_rgb, edit.quad.scaled(entry.preview_scale), edit.rotation)
+        self._show_filter()
         self._update_actions()
         self._schedule_preview()
+
+    def _selected_pages(self) -> list[int]:
+        """Return the pages that rotation and filter changes apply to."""
+        return self._strip.selected_pages() if self._current >= 0 else []
+
+    def _show_filter(self) -> None:
+        """Show the current page's filter; with several pages selected, changes apply to just these by default."""
+        if self._current < 0:
+            return
+        entry = self._session.page(self._current)
+        count = len(self._selected_pages())
+        self._filters.show_selected_count(count)
+        self._filters.show_settings(entry.page.edit.filter, own_filter=entry.own_filter or count > 1)
 
     def _load_detail(self) -> None:
         """Load the full photo for the loupe once per shown page (not for pages the user only passes)."""
@@ -527,20 +546,25 @@ class MainWindow(QMainWindow):
         self._session.set_quad(self._current, preview_quad.scaled(1 / entry.preview_scale))
         self._schedule_preview()
 
-    def _filter_edited(self, settings: FilterSettings, only_this_page: bool) -> None:
-        """Apply a filter change to this page or the whole document."""
+    def _filter_edited(self, settings: FilterSettings, only_selected: bool) -> None:
+        """Apply a filter change to the selected pages or to every page that follows the shared filter."""
         self._checkpoint()
-        if self._current >= 0 and not only_this_page and self._session.page(self._current).own_filter:
-            self._session.follow_shared_filter(self._current)
-        self._session.set_filter(self._current if self._current >= 0 else None, settings, only_this_page=only_this_page)
+        for index in self._selected_pages():
+            if only_selected:
+                self._session.set_filter(index, settings, only_this_page=True)
+            else:
+                self._session.follow_shared_filter(index)
+        if not only_selected:
+            self._session.set_filter(None, settings, only_this_page=False)
         self._schedule_preview()
 
     def _use_shared_filter(self) -> None:
-        """Drop the current page's own filter; the other pages keep theirs."""
+        """Drop the own filters of the selected pages; the other pages keep theirs."""
         if self._current < 0:
             return
         self._checkpoint()
-        self._session.follow_shared_filter(self._current)
+        for index in self._selected_pages():
+            self._session.follow_shared_filter(index)
         self._filters.show_settings(self._session.shared_filter, own_filter=False)
         self._schedule_preview()
 
@@ -550,16 +574,19 @@ class MainWindow(QMainWindow):
         self._actions["undo"].setEnabled(True)
 
     def _undo(self) -> None:
-        """Take back the last edit; a page that comes back is shown."""
+        """Take back the last edit; a page that comes back is shown, otherwise the selection stays."""
         returned = self._session.undo()
         self._refresh_strip()
-        self._select_page(min(self._current, len(self._session) - 1) if returned is None else returned)
+        if returned is None:
+            self._show_page(self._current)
+        else:
+            self._select_page(returned)
         if self._current < 0:
             self._filters.show_settings(self._session.shared_filter, own_filter=False)
         self._set_status("Undone")
 
     def _page_action(self, action: PageAction) -> None:
-        """Run an action on the current page."""
+        """Run an action on the current page (rotation: on all selected pages)."""
         handlers: dict[PageAction, Callable[[], None]] = {
             PageAction.ROTATE_LEFT: lambda: self._rotate(clockwise=False),
             PageAction.ROTATE_RIGHT: lambda: self._rotate(clockwise=True),
@@ -572,7 +599,7 @@ class MainWindow(QMainWindow):
         handlers[action]()
 
     def _show_page_menu(self, position: QPoint) -> None:
-        """Right-click menu on a page thumbnail (the clicked page is already selected)."""
+        """Right-click menu on a page thumbnail (the clicked page is already the current one)."""
         index = self._current
         in_first_document = index in self._session.document_ranges()[0]
         menu = QMenu(self)
@@ -616,11 +643,17 @@ class MainWindow(QMainWindow):
         self._set_status(f"{count} documents · each becomes its own PDF" if count > 1 else "One document")
 
     def _rotate(self, *, clockwise: bool) -> None:
-        """Turn the current page."""
-        if self._current >= 0:
-            self._checkpoint()
-            self._session.rotate(self._current, clockwise)
-            self._schedule_preview()
+        """Turn all selected pages as one undoable edit."""
+        pages = self._selected_pages()
+        if not pages:
+            return
+        self._checkpoint()
+        for index in pages:
+            self._session.rotate(index, clockwise)
+        self._editor.set_rotation(self._session.page(self._current).page.edit.rotation)
+        self._schedule_preview()
+        if len(pages) > 1:
+            self._set_status(f"{len(pages)} pages rotated")
 
     def _resize_outline(self, *, inward: bool) -> None:
         """Nudge the outline without rebuilding the editor or resetting the zoom."""
@@ -696,10 +729,13 @@ class MainWindow(QMainWindow):
         dialog.deleteLater()
         if not accepted:
             return
-        # Same path as a document-wide edit in the filter panel: the current page follows the shared filter again.
-        self._filter_edited(chosen.settings, only_this_page=False)
-        self._filters.show_settings(chosen.settings, own_filter=False)
-        self._set_status(f"Filter variant {chosen.number} ({chosen.name}) applied to all pages")
+        # Same path as an edit in the filter panel: several selected pages get it as their own filter; otherwise
+        # it becomes the shared filter, which the current page follows again.
+        count = len(self._selected_pages())
+        self._filter_edited(chosen.settings, only_selected=count > 1)
+        self._show_filter()
+        target = f"{count} selected pages" if count > 1 else "all pages"
+        self._set_status(f"Filter variant {chosen.number} ({chosen.name}) applied to {target}")
 
     # --- Previews -------------------------------------------------------------------------------
 

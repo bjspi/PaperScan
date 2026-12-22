@@ -1,5 +1,8 @@
 """Vertical strip of page thumbnails: drag to reorder, right-click for page actions.
 
+Shift or Ctrl selects several pages to edit together; the current page, one of them,
+is the one shown in the editor.
+
 With several documents in the session, each document sits on its own tinted,
 rounded area (colours alternate) with a header such as "DOCUMENT 2 · 3 PAGES"
 above its first page, so the split is visible at a glance without changing
@@ -8,7 +11,7 @@ which row is which page.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDropEvent, QFont, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -88,6 +91,7 @@ class PageStrip(QListWidget):
     """Shows one thumbnail per page and reports selection, reordering and context menus."""
 
     page_selected = Signal(int)
+    selection_changed = Signal()
     page_moved = Signal(int, int, int)  # from index, to index, index of the page it was dropped beside
     context_requested = Signal(QPoint)  # global position
 
@@ -96,6 +100,7 @@ class PageStrip(QListWidget):
         super().__init__(parent)
         self.setViewMode(QListView.ViewMode.ListMode)
         self.setIconSize(THUMBNAIL_SIZE)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setSpacing(6)
@@ -103,6 +108,7 @@ class PageStrip(QListWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._context_menu)
         self.currentRowChanged.connect(self._row_changed)
+        self.itemSelectionChanged.connect(self._selection_changed)
         self._drag_source = -1
         self._documents: list[range] = []
 
@@ -157,14 +163,23 @@ class PageStrip(QListWidget):
             self.item(index).setIcon(photo_icon(scaled))
 
     def select(self, index: int) -> None:
-        """Select page ``index`` without emitting :attr:`page_selected`."""
+        """Select only page ``index`` without emitting :attr:`page_selected`."""
         self.blockSignals(True)
-        self.setCurrentRow(index)
+        self.setCurrentRow(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         self.blockSignals(False)
 
+    def selected_pages(self) -> list[int]:
+        """Return the indices of all selected pages in page order (only the current page if it is not among them)."""
+        current = self.currentRow()
+        rows = sorted(index.row() for index in self.selectedIndexes())
+        if current in rows:
+            return rows
+        return [current] if current >= 0 else []
+
     def startDrag(self, actions: Qt.DropAction) -> None:  # noqa: N802 - Qt API
-        """Remember which page is dragged."""
+        """Remember which page is dragged; only that page moves, so it alone stays selected."""
         self._drag_source = self.currentRow()
+        self.select(self._drag_source)
         super().startDrag(actions)
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt API
@@ -190,10 +205,20 @@ class PageStrip(QListWidget):
         if row >= 0:
             self.page_selected.emit(row)
 
+    def _selection_changed(self) -> None:
+        """Keep the current page within the selection, e.g. after Ctrl+click took it out."""
+        rows = [index.row() for index in self.selectedIndexes()]
+        current = self.currentRow()
+        if rows and current not in rows:
+            nearest = min(rows, key=lambda row: abs(row - current))
+            self.setCurrentRow(nearest, QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.selection_changed.emit()
+
     def _context_menu(self, position: QPoint) -> None:
-        """Select the page under the cursor and ask for its menu."""
+        """Make the page under the cursor current and ask for its menu; a selection containing it is kept."""
         row = self.indexAt(position).row()
         if row < 0:
             return
-        self.setCurrentRow(row)
+        flags = QItemSelectionModel.SelectionFlag
+        self.setCurrentRow(row, flags.NoUpdate if self.item(row).isSelected() else flags.ClearAndSelect)
         self.context_requested.emit(self.viewport().mapToGlobal(position))
