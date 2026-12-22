@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The release workflow runs the same checks before it publishes anything.
+  # The release workflow runs the same checks, except on macOS, before it publishes anything.
   workflow_call:
 
 concurrency:
@@ -41,7 +41,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Hosted macOS runners can queue until GitHub cancels the job, so a release (tag) does not
+        # wait for one; the push to main tests the same commit on macOS.
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         python-version: ["3.12"]
         include:
           - os: ubuntu-latest
