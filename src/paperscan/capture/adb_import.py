@@ -61,6 +61,10 @@ class AdbError(RuntimeError):
     """Raised when adb reports an error or no device is connected."""
 
 
+class PhoneNotFoundError(AdbError):
+    """Raised when no usable phone is connected (worth looking again, unlike other adb errors)."""
+
+
 @dataclass(frozen=True)
 class Device:
     """A connected Android device."""
@@ -144,7 +148,10 @@ class AdbClient:
         else (with the Wi-Fi fallback) the configured address or a phone found via mDNS.
         """
         if self._device is None:
-            self._device = self._find_device()
+            try:
+                self._device = self._find_device()
+            except AdbError as exc:
+                raise PhoneNotFoundError(str(exc)) from exc
             log.info("Using phone %s", self._device.label)
         return self._device
 

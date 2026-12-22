@@ -9,7 +9,7 @@ which row is which page.
 from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QDropEvent, QFont, QIcon, QPainter, QPaintEvent, QPixmap
+from PySide6.QtGui import QColor, QDropEvent, QFont, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QListView,
@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
     QWidget,
 )
+
+from paperscan.gui.images import photo_icon
 
 THUMBNAIL_SIZE = QSize(110, 150)
 STRIP_WIDTH = 176
@@ -86,7 +88,7 @@ class PageStrip(QListWidget):
     """Shows one thumbnail per page and reports selection, reordering and context menus."""
 
     page_selected = Signal(int)
-    page_moved = Signal(int, int)  # from index, to index
+    page_moved = Signal(int, int, int)  # from index, to index, index of the page it was dropped beside
     context_requested = Signal(QPoint)  # global position
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -110,7 +112,10 @@ class PageStrip(QListWidget):
         while self.count() > count:
             self.takeItem(self.count() - 1)
         while self.count() < count:
-            self.addItem(QListWidgetItem())
+            item = QListWidgetItem()
+            # Pages are dropped between others, never onto one: Qt then draws the insertion line there.
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+            self.addItem(item)
         for row in range(count):
             self.item(row).setText(str(row + 1))
         self.blockSignals(False)
@@ -149,7 +154,7 @@ class PageStrip(QListWidget):
         """Show ``pixmap`` for page ``index``."""
         if 0 <= index < self.count():
             scaled = pixmap.scaled(THUMBNAIL_SIZE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            self.item(index).setIcon(QIcon(scaled))
+            self.item(index).setIcon(photo_icon(scaled))
 
     def select(self, index: int) -> None:
         """Select page ``index`` without emitting :attr:`page_selected`."""
@@ -164,15 +169,21 @@ class PageStrip(QListWidget):
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 - Qt API
         """Report the move instead of letting Qt reorder items on its own."""
-        target = self.indexAt(event.position().toPoint()).row()
         source = self._drag_source
         event.ignore()
         if source < 0:
             return
-        if target < 0:
-            target = self.count() - 1
-        if target != source:
-            self.page_moved.emit(source, target)
+        beside, below = self._nearest_page(event.position().toPoint().y())
+        if beside == source:
+            return
+        gap = beside + 1 if below else beside
+        self.page_moved.emit(source, gap - 1 if source < gap else gap, beside)
+
+    def _nearest_page(self, y: int) -> tuple[int, bool]:
+        """Return the page closest to the viewport height ``y`` and whether ``y`` is in its lower half."""
+        middles = [self.visualItemRect(self.item(row)).center().y() for row in range(self.count())]
+        row = min(range(len(middles)), key=lambda index: abs(middles[index] - y))
+        return row, y >= middles[row]
 
     def _row_changed(self, row: int) -> None:
         """Forward user selection."""

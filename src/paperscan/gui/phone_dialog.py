@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -22,10 +22,12 @@ from PySide6.QtWidgets import (
 
 from paperscan.capture.adb_import import RemotePhoto
 from paperscan.capture.photo_files import SERIES_GAP
-from paperscan.gui.images import image_to_pixmap, to_qimage
+from paperscan.gui.images import image_to_pixmap, photo_icon, to_qimage
 from paperscan.gui.tasks import start_task
+from paperscan.gui.window_size import resize_within_screen
 
 BYTES_PER_MB = 1_048_576
+INITIAL_SIZE = QSize(980, 720)
 THUMBNAIL_SIZE = QSize(150, 200)
 GRID_SIZE = QSize(176, 258)
 PLACEHOLDER_COLOR = QColor("#dfe3e9")
@@ -53,7 +55,7 @@ class PhoneDialog(QDialog):
         """Show ``photos`` (newest first); thumbnails are loaded one after another in the background."""
         super().__init__(parent)
         self.setWindowTitle("Photos on the phone")
-        self.resize(980, 720)
+        resize_within_screen(self, INITIAL_SIZE)
         self._photos = photos
         self._load_thumbnail = load_thumbnail
         self._next_thumbnail = 0
@@ -119,7 +121,7 @@ class PhoneDialog(QDialog):
         placeholder = QPixmap(THUMBNAIL_SIZE)
         placeholder.fill(PLACEHOLDER_COLOR)
         for photo in self._photos:
-            item = QListWidgetItem(QIcon(placeholder), f"{photo.modified:%d.%m.%Y %H:%M}\n{photo.size / BYTES_PER_MB:.1f} MB")
+            item = QListWidgetItem(photo_icon(placeholder), f"{photo.modified:%d.%m.%Y %H:%M}\n{photo.size / BYTES_PER_MB:.1f} MB")
             item.setData(Qt.ItemDataRole.UserRole, photo)
             item.setToolTip(photo.name)
             # Not user-checkable: the box only shows the state, a click anywhere on the tile toggles it
@@ -206,5 +208,5 @@ class PhoneDialog(QDialog):
         """Show a loaded thumbnail and continue with the next one."""
         if self._closed:
             return
-        self._list.item(index).setIcon(QIcon(image_to_pixmap(image)))  # type: ignore[arg-type]
+        self._list.item(index).setIcon(photo_icon(image_to_pixmap(image)))  # type: ignore[arg-type]
         self._load_next_thumbnail()

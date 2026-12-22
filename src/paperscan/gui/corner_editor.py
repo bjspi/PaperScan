@@ -148,6 +148,8 @@ class CornerEditor(QGraphicsView):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
         self.setMinimumWidth(MIN_EDITOR_WIDTH)
+        self.setAcceptDrops(False)  # dropped photos belong to the window, not to the scene
+        self.viewport().setAcceptDrops(False)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

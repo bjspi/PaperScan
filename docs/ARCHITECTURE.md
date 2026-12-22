@@ -29,6 +29,7 @@ flowchart TB
     TS["tool_setup.py — install tools"]
     AP["app_paths.py — per-user directories"]
     LG["app_logging.py — rotating log file"]
+    WK["workers.py — small thread pool for pages"]
   end
   GUI --> SES & PIPE & CMP & SET & CAP & TS
   CLI --> PIPE & CMP & SET & CAP & TS
@@ -38,6 +39,7 @@ flowchart TB
   OCR & EXP & AI & CAP --> PT
   TS & SET --> PT
   SET & PT & TS & LG & IMG --> AP
+  SES & PIPE & CMP --> WK
 ```
 
 | Layer | Rules |
@@ -45,10 +47,11 @@ flowchart TB
 | Presentation | The only layer with Qt or console output. No image maths, no file formats. Slow work runs as background tasks. |
 | Application | Orchestrates domain modules; owns progress, cancellation and the two export phases. Qt-free and unit-tested. |
 | Domain | Pure functions and frozen dataclasses grouped by business domain. No Qt, no settings file access. |
-| Platform | Everything OS-specific: tool lookup (incl. Homebrew and vendor install folders), subprocesses without console windows, downloads, paths, logging. |
+| Platform | Everything OS-specific: tool lookup (incl. Homebrew and vendor install folders), subprocesses without console windows, downloads, paths, logging, the page thread pool. |
 
 Optional dependencies (`ai-edge-litert`, `openai`, `pillow-heif`) are imported once at module
-level and degrade gracefully when missing; there are no function-local imports.
+level and degrade gracefully when missing; there are no function-local imports. `openai` is a
+lazy module (`importlib.util.LazyLoader`): it runs on the first request, not at every start.
 
 ## Modules
 
@@ -63,7 +66,7 @@ level and degrade gracefully when missing; there are no function-local imports.
 | `imaging/model_import.py` | Installs an optional `.tflite` page corner model. |
 | `capture/photo_files.py` | Loading with EXIF orientation (and HEIC), capture time, folder listing, EXIF thumbnails. |
 | `capture/adb_import.py` | `AdbClient`: chooses the phone (serial, else USB, else Wireless debugging via a configured address or mDNS), pairs over Wi-Fi, lists, reads header bytes, thumbnails, pulls and deletes phone photos. |
-| `ocr/recognition.py` | Tesseract TSV → `OcrLine`/`OcrPage`; fails loudly if no TSV comes back. |
+| `ocr/recognition.py` | Tesseract TSV → `OcrLine`/`OcrPage`; fails loudly if no TSV comes back; `missing_languages`. |
 | `export/jpeg_encoding.py` | cjpegli (jpegli) with a Pillow fallback; never writes metadata. |
 | `export/pdf_builder.py` | One JPEG per page plus invisible text stretched to each line box. |
 | `export/naming.py` | `FileDateStyle`, `<date> Title.pdf`, cleaning of typed names, unique paths. |
@@ -76,7 +79,7 @@ level and degrade gracefully when missing; there are no function-local imports.
 | Module | Responsibility |
 | --- | --- |
 | `pipeline.py` | `open_page`, `flatten_page`, `render_page`; `prepare_export` → `ExportDraft` → `write_export`; `prepare_documents` runs several documents with one progress; `reanalyse` for AI on demand; `choice_for` builds names. |
-| `session.py` | `DocumentSession` handles page order, document boundaries, shared and individual filters, outline adjustments, rotation and phone origins. A small full-photo cache serves the loupe and preview. |
+| `session.py` | `DocumentSession` handles page order, document boundaries, shared and individual filters, outline adjustments, rotation, phone origins and undo (snapshots of the immutable pages). `load_session_pages` loads several photos at a time. A small full-photo cache serves the loupe and preview. |
 | `comparison.py` | Flattens a page once, renders all variants, rates them, writes files and the overview. |
 | `settings.py` | `AppSettings` and sections, `ColorTheme`; JSON store; `normalized`, dotted get/set. |
 
@@ -98,7 +101,7 @@ level and degrade gracefully when missing; there are no function-local imports.
 | `gui/phone_connection.py` | Connection check and Wi-Fi pairing on the phone settings page; search dialog that retries until a phone appears. |
 | `gui/settings_window.py` | Sidebar settings declared as data (`SettingsPage` → `SettingsSection` → `SettingField`). |
 | `gui/setup_panel.py` | Tool status badges and one-click installation. |
-| `gui/setting_rows.py`, `toggle_switch.py`, `number_field.py`, `line_icons.py`, `image_view.py`, `images.py` | Reusable widgets and helpers. |
+| `gui/setting_rows.py`, `toggle_switch.py`, `number_field.py`, `scroll_safe.py`, `window_size.py`, `line_icons.py`, `image_view.py`, `images.py` | Reusable widgets and helpers. |
 | `gui/theme.py` | Light/dark palettes and the style sheet. |
 | `gui/tasks.py` | Thread-pool tasks that report back through signals. |
 
@@ -117,11 +120,14 @@ level and degrade gracefully when missing; there are no function-local imports.
    and thumbnails use the copy. The preview uses the original at output size before JPEG encoding.
    At 100% each output pixel occupies one physical display pixel, including on scaled displays.
 4. **Prepare** — `prepare_export`: warp → rotate → limit edge → filter → jpegli → Tesseract lines;
-   one AI request for the whole document if a provider is configured.
+   the pages of all documents share one pool of up to four threads, each Tesseract run uses one
+   thread. Then one AI request per document if a provider is configured. If it fails, the draft
+   carries the reason: the GUI still offers the pages for saving, the CLI stops with the error.
 5. **Review** — title, date, file name, summary; *Ask AI* re-runs the analysis on the prepared
    draft with any available provider.
 6. **Write** — `write_export` embeds the JPEGs and the text layer under the chosen file name;
-   folder and *open after saving* are remembered; phone photos are deleted on request.
+   folder, *open after saving* and the filter are remembered; phone photos are deleted on request.
+   A cancelled or failed save keeps the drafts and entered names for the next attempt.
 
 ## Threading (GUI)
 
@@ -131,7 +137,8 @@ level and degrade gracefully when missing; there are no function-local imports.
   shuts down are dropped and logged.
 * Each edit invalidates pending preview results immediately. One full render runs at a time.
   After the debounce only the latest request runs and only changed thumbnail rows refresh.
-* Export cancellation is a `threading.Event` checked between steps.
+* Loading, phone import and export can be cancelled: a `threading.Event` checked between steps.
+  Waiting pages are dropped; a page in work finishes in the background and is discarded.
 
 ## Settings
 
@@ -159,7 +166,7 @@ points to the log file.
   histogram mode of ~40 px blocks; non-paper blocks are filled from their nearest paper
   neighbours. Chessboard distance identifies the nearest ring and integral images provide
   the mean colour on that ring. A blurred, scaled block map gives the local background.
-  Tone mapping runs in strips to bound the size of temporary arrays.
+  Tone mapping uses two 256×256 lookup tables and runs in strips to bound temporary arrays.
 * **OCR positions from Tesseract, text optionally from a vision model.** The model corrects
   numbered lines; boxes never move.
 * **Tesseract TSV requested via `-c tessedit_create_tsv=1`**, because downloaded tessdata folders
@@ -179,6 +186,8 @@ points to the log file.
 * `tests/test_multiple_documents.py` — split, join, moves across documents, split at pauses,
   crop steps, deletion eligibility and save dialog choices.
 * `tests/test_workflow.py` — batch PDF output, name collisions, progress, cancellation and filter scope.
+* `tests/test_main_window.py` — drag and drop, broken photos, page filters, undo, page moves,
+  typed numbers, and drafts that survive a cancelled or failed save.
 * `tests/test_phone_connection.py` — phone choice: USB before Wi-Fi, mDNS fallback, configured
   address, several phones, pairing replies and incomplete transfers (adb is faked).
 * `tests/test_gui_settings.py` — typed settings, zoom and panning across image updates.

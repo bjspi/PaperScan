@@ -66,9 +66,9 @@ def jpegli_available(options: JpegOptions) -> bool:
 
 
 def _encode_with_cjpegli(rgb: np.ndarray, options: JpegOptions, cjpegli: Path) -> bytes:
-    """Encode through a lossless PNG handed to cjpegli."""
+    """Encode through an uncompressed PPM file handed to cjpegli (much faster to write and read than PNG)."""
     with tempfile.TemporaryDirectory(prefix="csocr-") as tmp:
-        source, target = Path(tmp) / "page.png", Path(tmp) / "page.jpg"
+        source, target = Path(tmp) / "page.ppm", Path(tmp) / "page.jpg"
         cv2.imwrite(str(source), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
         command = [
             str(cjpegli),

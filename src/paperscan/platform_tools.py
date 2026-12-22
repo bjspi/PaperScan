@@ -52,9 +52,9 @@ class Tool(StrEnum):
 
 #: Install hints shown when a tool is missing.
 INSTALL_HINTS: dict[Tool, str] = {
-    Tool.ADB: "Run 'paperscan setup' (downloads Google's platform-tools)",
-    Tool.TESSERACT: "Run 'paperscan setup' (winget on Windows, brew on macOS)",
-    Tool.CJPEGLI: "Run 'paperscan setup' or macOS: brew install jpeg-xl",
+    Tool.ADB: "Install it under Settings → Tools or with 'paperscan setup' (downloads Google's platform-tools)",
+    Tool.TESSERACT: "Install it under Settings → Tools or with 'paperscan setup' (winget on Windows, brew on macOS)",
+    Tool.CJPEGLI: "Install it under Settings → Tools or with 'paperscan setup'; macOS: brew install jpeg-xl",
     Tool.CLAUDE: "Install Claude Code: https://docs.claude.com/claude-code",
     Tool.CODEX: "Install the OpenAI Codex CLI: npm install -g @openai/codex",
 }
@@ -92,6 +92,11 @@ def require_tool(tool: Tool, configured: str = "") -> Path:
     return path
 
 
+def language_codes(languages: str) -> list[str]:
+    """Return the codes in a Tesseract ``+``-separated language setting such as ``deu+eng``."""
+    return [code for code in languages.split("+") if code]
+
+
 def set_windows_app_id(app_id: str) -> None:
     """Give the process its own taskbar identity on Windows, so the app icon is shown instead of Python's."""
     if not IS_WINDOWS:
@@ -111,11 +116,17 @@ def run_tool_bytes(arguments: list[str], *, timeout: float) -> bytes:
     return completed.stdout
 
 
-def run_tool(arguments: list[str], *, timeout: float, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a tool and capture its text output; raises ``CalledProcessError`` on failure."""
+def run_tool(
+    arguments: list[str], *, timeout: float, input_text: str | None = None, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run a tool and capture its text output; raises ``CalledProcessError`` on failure.
+
+    ``environment`` adds variables to the inherited ones.
+    """
     return subprocess.run(  # noqa: S603 - arguments are built from resolved tool paths, never a shell
         arguments,
         input=input_text,
+        env={**os.environ, **environment} if environment else None,
         capture_output=True,
         text=True,
         encoding="utf-8",

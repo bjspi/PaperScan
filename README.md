@@ -180,12 +180,12 @@ position and maximized state.
 
 | Area | What you do there |
 | --- | --- |
-| Header | *From phone*, *Add photos*, *Add folder* (or drop files), *Compare filters*; on the right *New document*, *Settings* |
+| Header | *From phone*, *Add photos*, *Add folder* (or drop files), *Compare filters*, *Undo* (Ctrl+Z, takes back edits and removed pages); on the right *New document*, *Settings* |
 | Page strip | Thumbnails of all pages; drag to reorder, right-click for page actions and to start a new document (each document becomes its own PDF) |
 | Page actions | Rotate left/right (Ctrl+L / Ctrl+R), detect edges again (Ctrl+D), whole photo (Ctrl+Shift+D), remove page (Del). **−0.25%** trims about 0.25% on each side of the current outline. **+0.25%** expands it by one step, up to the photo boundary. |
 | Left view | The photo with the detected outline — drag corners or whole edges; a magnifier shows the spot |
 | Right view | **Fit** shows the whole page. **100%** shows one screen pixel per output pixel. Zoom with the wheel or **− / +** and drag to pan. Filter changes preserve the inspected area. |
-| Filter | Preset, mode, gray, fine-tuning sliders; applies to all pages unless *Only this page* |
+| Filter | Preset, mode, gray, fine-tuning sliders; applies to all pages unless *Only this page*. The filter of the last saved PDF is the default next time (also for the CLI). |
 | Output | Longest page edge and JPEG quality, saved immediately |
 | Workflow | OCR and AI status, page count and **Create PDF** (Ctrl+S). During preparation and saving the button shows progress for that phase, with the current step just above it. |
 
@@ -193,6 +193,10 @@ position and maximized state.
 demand), title, date, editable file name, summary, folder, *open after saving* and — for phone
 imports — *delete the photos from the phone*. Settings live in one window with a sidebar and are
 shared with the CLI in `~/.PaperScan/config.json`.
+
+Nothing is lost on the way: if the AI does not answer, the save dialog opens without its suggestion;
+if you cancel the dialog or saving fails, the processed pages and the names you entered are kept.
+Photos you pick or drop are sorted by capture time.
 
 ## ⌨️ Command line
 

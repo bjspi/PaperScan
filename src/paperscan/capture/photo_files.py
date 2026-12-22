@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -96,5 +97,14 @@ def thumbnail_of_file(path: Path, edge: int) -> np.ndarray:
 
 def photos_in_folder(folder: Path) -> list[Path]:
     """Return the photos directly in ``folder``, oldest capture first (page order)."""
-    photos = [path for path in folder.iterdir() if path.is_file() and is_photo(path)]
-    return sorted(photos, key=capture_time)
+    return collect_photos([folder])
+
+
+def collect_photos(paths: Iterable[Path]) -> list[Path]:
+    """Return the photos among ``paths`` and directly in its folders, oldest capture first (page order).
+
+    File dialogs and drag and drop deliver files in no useful order, so the capture time decides.
+    """
+    files = [file for path in paths for file in (path.iterdir() if path.is_dir() else [path])]
+    photos = [file for file in files if file.is_file() and is_photo(file)]
+    return sorted(photos, key=lambda photo: (capture_time(photo), photo.name))

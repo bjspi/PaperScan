@@ -10,8 +10,10 @@ and full-quality previews.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
+import threading
+from collections.abc import Callable, Iterable
+from concurrent.futures import CancelledError
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import lru_cache
 from itertools import groupby
@@ -26,6 +28,7 @@ from paperscan.imaging.filters import FilterSettings
 from paperscan.imaging.geometry import Quad, limit_long_edge
 from paperscan.pipeline import PageEdit, ScanPage, page_from_photo, render_page
 from paperscan.settings import AppSettings
+from paperscan.workers import worker_pool
 
 #: Long edge of the working copy used for editing and thumbnails.
 PREVIEW_EDGE = 1400
@@ -34,6 +37,8 @@ CROP_STEP = 0.0025
 CROP_FACTOR = 1 - 2 * CROP_STEP
 #: Full-resolution photos kept in memory for final-quality previews (about 36 MB each).
 FULL_PHOTO_CACHE_SIZE = 3
+#: Edits that can be undone.
+UNDO_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -64,24 +69,77 @@ class SessionPage:
 
 def load_session_page(path: Path, settings: AppSettings, remote: RemotePhoto | None = None) -> SessionPage:
     """Load a photo, detect its outline and build the preview copy (runs in a worker)."""
-    rgb = _full_photo(path, path.stat().st_mtime_ns)
+    rgb = _cached_photo(path)
     page = page_from_photo(path, rgb, settings)
     preview = limit_long_edge(rgb, PREVIEW_EDGE)
     return SessionPage(page=page, preview_rgb=preview, remote=remote)
 
 
+@dataclass(frozen=True)
+class LoadedPhotos:
+    """The pages made from a set of photos, plus why the others could not be opened."""
+
+    pages: list[SessionPage]
+    failures: list[str] = field(default_factory=list)
+
+
+def load_session_pages(
+    paths: list[Path],
+    settings: AppSettings,
+    remotes: dict[Path, RemotePhoto],
+    progress: Callable[[str, float], None],
+    cancel: threading.Event,
+) -> LoadedPhotos:
+    """Load several photos at a time, keeping their order; one broken file does not stop the others.
+
+    Raises:
+        CancelledError: ``cancel`` was set.
+    """
+    loaded = LoadedPhotos(pages=[])
+    with worker_pool() as pool:
+        futures = [pool.submit(load_session_page, path, settings, remotes.get(path)) for path in paths]
+        for number, (path, future) in enumerate(zip(paths, futures, strict=True)):
+            if cancel.is_set():
+                raise CancelledError("Loading cancelled")
+            progress(f"Detecting page in {path.name}", number / len(paths))
+            try:
+                loaded.pages.append(future.result())
+            except Exception as exc:  # noqa: BLE001 - Pillow raises many types for damaged files
+                loaded.failures.append(f"{path.name}: {exc}")
+    return loaded
+
+
+class _LazyPhoto:
+    """A photo decoded once, even if the preview and the loupe ask for it at the same time."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._rgb: np.ndarray | None = None
+
+    def rgb(self) -> np.ndarray:
+        """Return the decoded photo; a second caller waits for the first."""
+        with self._lock:
+            if self._rgb is None:
+                self._rgb = load_photo(self._path)
+                self._rgb.setflags(write=False)
+            return self._rgb
+
+
 @lru_cache(maxsize=FULL_PHOTO_CACHE_SIZE)
-def _full_photo(path: Path, _modified_ns: int) -> np.ndarray:
-    """Load and keep the full-resolution photos of the most recently viewed pages."""
-    photo = load_photo(path)
-    photo.setflags(write=False)
-    return photo
+def _lazy_photo(path: Path, _modified_ns: int) -> _LazyPhoto:
+    """Keep the full-resolution photos of the most recently viewed pages."""
+    return _LazyPhoto(path)
+
+
+def _cached_photo(path: Path) -> np.ndarray:
+    """Return the full-resolution photo in ``path`` (decoded again if the file changed)."""
+    return _lazy_photo(path, path.stat().st_mtime_ns).rgb()
 
 
 def full_photo(entry: SessionPage) -> np.ndarray:
     """Return the full-resolution photo of a page (cached for the most recent pages)."""
-    path = entry.page.source
-    return _full_photo(path, path.stat().st_mtime_ns)
+    return _cached_photo(entry.page.source)
 
 
 def render_final(entry: SessionPage, max_edge: int | None) -> np.ndarray:
@@ -104,6 +162,29 @@ class DocumentSession:
         self.shared_filter = shared_filter
         self._pages: list[SessionPage] = []
         self._last_document_id = 0
+        #: Pages and shared filter before each edit, newest last.
+        self._history: list[tuple[list[SessionPage], FilterSettings]] = []
+
+    # --- Undo -----------------------------------------------------------------------------------
+
+    @property
+    def can_undo(self) -> bool:
+        """Return whether there is an edit to take back."""
+        return bool(self._history)
+
+    def checkpoint(self) -> None:
+        """Remember the current state; call it before an edit the user can undo."""
+        self._history = [*self._history[1 - UNDO_LIMIT :], (list(self._pages), self.shared_filter)]
+
+    def undo(self) -> int | None:
+        """Return to the state before the last edit; returns the index of a page that came back, if any."""
+        if not self._history:
+            return None
+        current = self._pages
+        self._pages, self.shared_filter = self._history.pop()
+        if len(self._pages) <= len(current):
+            return None
+        return next((index for index, entry in enumerate(current) if entry is not self._pages[index]), len(current))
 
     @property
     def pages(self) -> list[SessionPage]:
@@ -184,7 +265,11 @@ class DocumentSession:
     # --- Pages ----------------------------------------------------------------------------------
 
     def add(self, entry: SessionPage) -> int:
-        """Append a page to the last document (it adopts the shared filter) and return its index."""
+        """Append a page to the last document (it adopts the shared filter) and return its index.
+
+        Earlier edits can no longer be undone, as that would remove the new page as well.
+        """
+        self._history.clear()
         document = self._pages[-1].document if self._pages else self._last_document_id
         self._pages.append(replace(self._with_filter(entry, self.shared_filter), document=document))
         return len(self._pages) - 1
@@ -195,15 +280,16 @@ class DocumentSession:
 
     def clear(self) -> None:
         """Remove all pages."""
+        self._history.clear()
         self._pages.clear()
 
-    def move(self, source: int, target: int) -> None:
+    def move(self, source: int, target: int, beside: int | None = None) -> None:
         """Move the page at ``source`` to position ``target``.
 
-        The page joins the document of the page it was dropped on, so documents stay
-        runs of neighbouring pages.
+        The page joins the document of the page it was dropped ``beside`` (default: the page
+        at ``target``), so documents stay runs of neighbouring pages.
         """
-        document = self._pages[target].document
+        document = self._pages[target if beside is None else beside].document
         moved = self._pages.pop(source)
         self._pages.insert(target, replace(moved, document=document))
 

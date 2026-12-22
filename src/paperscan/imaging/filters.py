@@ -241,24 +241,39 @@ def enhance_document(rgb: np.ndarray, settings: FilterSettings) -> np.ndarray:
     """
     background = background_map(rgb, settings)
     ink = cv2.subtract(background, rgb)
-    hard = cosine_curve(MAX_LEVEL, settings.hard_contrast)
-    soft = cosine_curve(MAX_LEVEL, settings.soft_contrast)
-    levels = MAX_LEVEL - cosine_curve(RATIO_STEPS, settings.ink_darkness) * MAX_LEVEL // RATIO_STEPS
-    weight = _edge_weight(rgb, settings.edge_sharpening) if settings.mode is FilterMode.DOCUMENT else None
+    contrast = _contrast_table(settings)
+    tone = _tone_table(settings.ink_darkness)
+    edges = _edge_strength(rgb)[..., None] if settings.mode is FilterMode.DOCUMENT else None
     output = np.empty_like(rgb)
     for start in range(0, len(rgb), TONE_STRIP_ROWS):
         rows = slice(start, start + TONE_STRIP_ROWS)
-        curved = hard[ink[rows]]
-        if weight is not None:
-            base = soft[ink[rows]]
-            curved = (base + (curved - base) * weight[rows]).astype(np.int32)
-        ratio = curved * RATIO_STEPS // np.maximum(background[rows], 1)
-        output[rows] = levels[np.minimum(ratio, RATIO_STEPS)]
+        curved = contrast[MAX_LEVEL][ink[rows]] if edges is None else _look_up(contrast, edges[rows], ink[rows])
+        output[rows] = _look_up(tone, background[rows], curved)
     return output
 
 
-def _edge_weight(rgb: np.ndarray, full_weight_at: float) -> np.ndarray:
-    """Return a (h, w, 1) weight in 0..1 that grows with the Laplacian edge strength."""
+def _contrast_table(settings: FilterSettings) -> np.ndarray:
+    """Return the curved ink level for every (edge strength, ink level); the last row is the pure hard curve."""
+    hard = cosine_curve(MAX_LEVEL, settings.hard_contrast)
+    soft = cosine_curve(MAX_LEVEL, settings.soft_contrast)
+    weight = np.minimum(1.0, np.arange(MAX_LEVEL + 1) / max(settings.edge_sharpening, 1.0))[:, None]
+    return (soft + (hard - soft) * weight).astype(np.uint8)
+
+
+def _tone_table(ink_darkness: float) -> np.ndarray:
+    """Return the output level for every (background level, curved ink level)."""
+    levels = MAX_LEVEL - cosine_curve(RATIO_STEPS, ink_darkness) * MAX_LEVEL // RATIO_STEPS
+    background = np.maximum(np.arange(MAX_LEVEL + 1), 1)[:, None]
+    ratio = np.arange(MAX_LEVEL + 1)[None, :] * RATIO_STEPS // background
+    return levels[np.minimum(ratio, RATIO_STEPS)].astype(np.uint8)
+
+
+def _look_up(table: np.ndarray, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+    """Return ``table[rows, columns]`` for 8-bit indices; one combined 16-bit index is much faster."""
+    return table.ravel().take((rows.astype(np.uint16) << 8) | columns)
+
+
+def _edge_strength(rgb: np.ndarray) -> np.ndarray:
+    """Return the 8-bit Laplacian edge strength of each pixel."""
     gray = cv2.medianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 3)
-    laplacian = cv2.Laplacian(gray, cv2.CV_8U, ksize=3)
-    return np.minimum(1.0, laplacian / max(full_weight_at, 1.0))[..., None]
+    return cv2.Laplacian(gray, cv2.CV_8U, ksize=3)

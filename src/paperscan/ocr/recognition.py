@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,12 +21,16 @@ import cv2
 import numpy as np
 
 from paperscan.app_paths import TESSDATA_DIR
-from paperscan.platform_tools import Tool, require_tool, run_tool
+from paperscan.platform_tools import Tool, language_codes, require_tool, run_tool
 
 log = logging.getLogger(__name__)
 
 #: Tesseract timeout per page, in seconds.
 OCR_TIMEOUT = 300.0
+#: One thread per Tesseract run: its own threading costs more than it gains, and pages run in parallel.
+SINGLE_THREADED = {"OMP_THREAD_LIMIT": "1"}
+#: Timeout for asking Tesseract which languages it has, in seconds.
+LANGUAGE_LIST_TIMEOUT = 20.0
 #: First column name of Tesseract's TSV header.
 TSV_HEADER_START = "level\t"
 #: Tesseract TSV level of word rows.
@@ -122,20 +127,47 @@ def recognize(rgb: np.ndarray, languages: str, tesseract_path: str = "") -> OcrP
             "-c",
             "tessedit_create_tsv=1",
         ]
-        output = run_tool(command, timeout=OCR_TIMEOUT).stdout
+        try:
+            output = run_tool(command, timeout=OCR_TIMEOUT, environment=SINGLE_THREADED).stdout
+        except subprocess.CalledProcessError as exc:
+            raise OcrError(_failure_message(exc, languages)) from exc
     return OcrPage(width=width, height=height, lines=tuple(group_lines(parse_tsv(output))))
 
 
 def _tessdata_arguments(languages: str) -> list[str]:
     """Use the setup assistant's language folder if it holds every requested language."""
-    codes = [code for code in languages.split("+") if code]
-    if codes and all((TESSDATA_DIR / f"{code}.traineddata").is_file() for code in codes):
+    if _downloaded(language_codes(languages)):
         return ["--tessdata-dir", str(TESSDATA_DIR)]
     return []
 
 
+def missing_languages(languages: str, tesseract: Path) -> list[str]:
+    """Return the requested languages Tesseract has no data for (asks Tesseract unless all were downloaded)."""
+    codes = language_codes(languages)
+    if _downloaded(codes):
+        return []
+    try:
+        listing = run_tool([str(tesseract), "--list-langs"], timeout=LANGUAGE_LIST_TIMEOUT).stdout
+    except (OSError, subprocess.SubprocessError) as exc:  # the export reports a broken Tesseract itself
+        log.warning("Could not list Tesseract languages: %s", exc)
+        return []
+    installed = set(listing.split())
+    return [code for code in codes if code not in installed]
+
+
+def _downloaded(codes: list[str]) -> bool:
+    """Return whether the setup assistant's folder holds data for every one of ``codes``."""
+    return bool(codes) and all((TESSDATA_DIR / f"{code}.traineddata").is_file() for code in codes)
+
+
+def _failure_message(error: subprocess.CalledProcessError, languages: str) -> str:
+    """Explain a failed run with Tesseract's own words and the most likely cause."""
+    details = (error.stderr or "").strip() or f"exit code {error.returncode}"
+    return f"Tesseract could not read the page. Is the language data for '{languages}' installed (Settings → Tools)?\n\n{details}"
+
+
 class OcrError(RuntimeError):
-    """Raised when Tesseract does not return TSV output."""
+    """Raised when Tesseract fails or does not return TSV output."""
 
 
 def parse_tsv(tsv: str) -> list[OcrWord]:

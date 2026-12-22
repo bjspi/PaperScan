@@ -24,6 +24,8 @@ class _Canvas(QGraphicsView):
         self._page.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAcceptDrops(False)  # dropped photos belong to the window, not to the scene
+        self.viewport().setAcceptDrops(False)
         self.setMouseTracking(True)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setMinimumSize(MIN_VIEW_SIZE, MIN_VIEW_SIZE)

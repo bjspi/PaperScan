@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -34,12 +36,15 @@ from paperscan.export.jpeg_encoding import ChromaSubsampling
 from paperscan.export.naming import FileDateStyle
 from paperscan.gui.number_field import NumberField
 from paperscan.gui.phone_connection import PhoneConnectionCard
+from paperscan.gui.scroll_safe import ScrollSafeComboBox
 from paperscan.gui.setting_rows import CONTROL_COLUMN_WIDTH, Card, page_body, setting_row
 from paperscan.gui.setup_panel import SetupPanel
 from paperscan.gui.toggle_switch import ToggleSwitch
+from paperscan.gui.window_size import resize_within_screen
 from paperscan.platform_tools import Tool, find_tool
 from paperscan.settings import AppSettings, ColorTheme, normalized, setting_value, with_setting
 
+INITIAL_SIZE = QSize(980, 680)
 SIDEBAR_WIDTH = 220
 NUMBER_WIDTH = 120
 BROWSE_WIDTH = 84
@@ -277,12 +282,13 @@ class SettingsWindow(QWidget):
     """Edits a copy of the settings; :attr:`saved` publishes the result."""
 
     saved = Signal(object)  # AppSettings
+    tools_changed = Signal()
 
     def __init__(self, settings: AppSettings, parent: QWidget | None = None) -> None:
         """Build all pages and load ``settings``."""
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle(f"{APP_NAME} settings")
-        self.resize(980, 680)
+        resize_within_screen(self, INITIAL_SIZE)
         self._settings = settings
         self._readers: dict[str, Callable[[], Any]] = {}
         self._writers: dict[str, Callable[[Any], None]] = {}
@@ -303,6 +309,8 @@ class SettingsWindow(QWidget):
                 cards.append(phone_connection)
             self._add_page(page.title, page.subtitle, page_body(*cards))
         self._setup_panel = SetupPanel(self.current_settings)
+        self._setup_panel.tools_changed.connect(self._refresh_tool_placeholders)
+        self._setup_panel.tools_changed.connect(self.tools_changed)
         self._add_page(*TOOLS_PAGE, self._setup_panel)
         self._nav.currentRowChanged.connect(self._show_page)
         self._nav.setCurrentRow(0)
@@ -313,6 +321,7 @@ class SettingsWindow(QWidget):
         self._settings = settings
         for path, write in self._writers.items():
             write(setting_value(settings, path))
+        self._save_note.clear()
         self._refresh_tool_placeholders()
         self._setup_panel.refresh()
 
@@ -320,7 +329,8 @@ class SettingsWindow(QWidget):
         """Take over ``paths`` from ``settings`` (changed elsewhere) without touching other unsaved edits."""
         for path in paths:
             self._settings = with_setting(self._settings, path, setting_value(settings, path))
-            self._writers[path](setting_value(settings, path))
+            if path in self._writers:
+                self._writers[path](setting_value(settings, path))
 
     def current_settings(self) -> AppSettings:
         """Return the settings as currently entered (not yet saved)."""
@@ -384,7 +394,9 @@ class SettingsWindow(QWidget):
         footer.setObjectName("footer")
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(28, 12, 28, 12)
-        layout.addStretch(1)
+        self._save_note = QLabel()
+        self._save_note.setObjectName("hint")
+        layout.addWidget(self._save_note, 1)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
         save = QPushButton("Save")
@@ -462,7 +474,7 @@ class SettingsWindow(QWidget):
         return field
 
     def _choice(self, spec: SettingField) -> QComboBox:
-        combo = QComboBox()
+        combo = ScrollSafeComboBox()
         combo.setFixedWidth(CONTROL_COLUMN_WIDTH)
         assert spec.choices is not None  # declared for every CHOICE field
         for member in spec.choices:
@@ -482,6 +494,7 @@ class SettingsWindow(QWidget):
 
     def _path(self, spec: SettingField) -> QWidget:
         container = QWidget()
+        container.setObjectName("rowControls")
         container.setFixedWidth(CONTROL_COLUMN_WIDTH)
         layout = QHBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -518,3 +531,21 @@ class SettingsWindow(QWidget):
         self._settings = self.current_settings()
         self.saved.emit(self._settings)
         self._setup_panel.refresh()
+        self._save_note.setText("✓ Saved")
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
+        """Ask before entered but unsaved settings are lost."""
+        self._save_note.clear()
+        if self.current_settings() == normalized(self._settings):
+            event.accept()
+            return
+        buttons = QMessageBox.StandardButton
+        answer = QMessageBox.question(
+            self, self.windowTitle(), "Save the changed settings?", buttons.Save | buttons.Discard | buttons.Cancel, buttons.Save
+        )
+        if answer == buttons.Cancel:
+            event.ignore()
+            return
+        if answer == buttons.Save:
+            self._save()
+        event.accept()

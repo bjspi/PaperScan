@@ -17,7 +17,6 @@ from paperscan.gui.line_icons import LineIcon, line_icon
 from paperscan.session import CROP_STEP
 
 ICON_SIZE = 18
-ICON_COLOR = "#4a5160"
 REMOVE_COLOR = "#c2410c"
 
 
@@ -41,7 +40,8 @@ class _ActionSpec:
     label: str
     shortcut: str = ""
     text: str = ""
-    color: str = ICON_COLOR
+    #: Icon colour; empty follows the theme.
+    color: str = ""
 
 
 ACTIONS: dict[PageAction, _ActionSpec] = {
@@ -62,8 +62,8 @@ class PageToolbar(QFrame):
 
     action_requested = Signal(object)  # PageAction
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        """Create the buttons and the shortcut actions."""
+    def __init__(self, icon_color: str, parent: QWidget | None = None) -> None:
+        """Create the buttons (icons in ``icon_color``) and the shortcut actions."""
         super().__init__(parent)
         self.setObjectName("pageToolbar")
         self.actions_for_window: list[QAction] = []
@@ -76,7 +76,7 @@ class PageToolbar(QFrame):
                 layout.addSpacing(6)
             command = QAction(spec.label, self)
             if spec.icon is not None:
-                command.setIcon(line_icon(spec.icon, spec.color, ICON_SIZE))
+                command.setIcon(line_icon(spec.icon, spec.color or icon_color, ICON_SIZE))
             if spec.text:
                 command.setIconText(spec.text)
                 command.setToolTip(spec.label)

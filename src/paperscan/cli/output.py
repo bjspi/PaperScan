@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 from rich.theme import Theme
 
@@ -80,7 +81,7 @@ def warning(message: str) -> None:
 
 
 def error(message: str, hint: str = "") -> None:
-    """Print an error line with an optional hint."""
-    stderr.print(f"[error]✘[/error] {message}")
+    """Print an error line with an optional hint; ``message`` is plain text (paths may contain brackets)."""
+    stderr.print(f"[error]✘[/error] {escape(message)}")
     if hint:
         stderr.print(f"  [muted]{hint}[/muted]")

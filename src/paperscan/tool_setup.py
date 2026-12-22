@@ -23,7 +23,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from paperscan.app_paths import TESSDATA_DIR, TOOLS_DIR, make_reproducible_dir, partial_path
-from paperscan.platform_tools import IS_MACOS, IS_WINDOWS, Tool, find_tool, run_tool
+from paperscan.platform_tools import IS_MACOS, IS_WINDOWS, Tool, find_tool, language_codes, run_tool
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +111,7 @@ def install(tool: Tool, progress: SetupProgress) -> Path:
 
 def install_tesseract_languages(languages: str, progress: SetupProgress) -> Path:
     """Download the ``+``-separated Tesseract languages into the app's tessdata folder."""
-    codes = [code for code in languages.split("+") if code]
+    codes = language_codes(languages)
     make_reproducible_dir(TESSDATA_DIR)
     for index, code in enumerate(codes):
         target = TESSDATA_DIR / f"{code}.traineddata"

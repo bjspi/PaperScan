@@ -12,7 +12,6 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -22,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from paperscan.gui.scroll_safe import ScrollSafeComboBox, ScrollSafeSlider
 from paperscan.gui.toggle_switch import ToggleSwitch
 from paperscan.imaging.filter_variants import FilterVariant, preset_variants
 from paperscan.imaging.filters import FilterMode, FilterSettings
@@ -88,7 +88,7 @@ SLIDERS: tuple[SliderSpec, ...] = (
 _FLOAT_FIELDS = {item.name for item in fields(FilterSettings) if item.type in ("float", float)}
 
 
-class ResettableSlider(QSlider):
+class ResettableSlider(ScrollSafeSlider):
     """A horizontal slider that asks for a reset on double-click."""
 
     reset_requested = Signal()
@@ -117,6 +117,8 @@ class FilterPanel(QGroupBox):
     """Edits a :class:`FilterSettings` value and emits every change."""
 
     settings_changed = Signal(object, bool)  # FilterSettings, only_this_page
+    #: "Only this page" was switched off: the page follows the shared filter again.
+    shared_filter_requested = Signal()
     compare_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -143,7 +145,7 @@ class FilterPanel(QGroupBox):
         layout.addStretch(1)
         self._only_this_page = ToggleSwitch("Only this page")
         self._only_this_page.setToolTip("By default every page of the document uses the same filter.")
-        self._only_this_page.toggled.connect(self._emit)
+        self._only_this_page.toggled.connect(self._page_scope_changed)
         layout.addWidget(self._only_this_page)
 
     def show_settings(self, settings: FilterSettings, own_filter: bool) -> None:
@@ -163,7 +165,7 @@ class FilterPanel(QGroupBox):
 
     def _build_preset_row(self) -> QHBoxLayout:
         """Preset dropdown plus the comparison shortcut."""
-        self._preset = QComboBox()
+        self._preset = ScrollSafeComboBox()
         self._preset.addItem(CUSTOM_PRESET, None)
         for variant in self._presets:
             self._preset.addItem(f"{variant.number}  {variant.name}", variant)
@@ -255,6 +257,13 @@ class FilterPanel(QGroupBox):
         if checked:
             self._update_visibility(list(FilterMode)[button_id])
             self._emit()
+
+    def _page_scope_changed(self, only_this_page: bool) -> None:
+        """Give the page its own filter, or return it to the shared one (which must not take over the page's)."""
+        if only_this_page:
+            self._emit()
+        elif not self._loading:
+            self.shared_filter_requested.emit()
 
     def _reset_field(self, field: str) -> None:
         """Restore one slider to its default."""

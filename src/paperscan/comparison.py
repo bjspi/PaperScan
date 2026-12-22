@@ -19,6 +19,7 @@ from paperscan.imaging.filter_variants import FilterVariant, overview_sheet
 from paperscan.imaging.filters import apply_filter
 from paperscan.pipeline import ScanPage, ai_image, flatten_page
 from paperscan.settings import AppSettings
+from paperscan.workers import worker_pool
 
 #: Long edge of comparison renderings (enough to judge text, fast to compute).
 COMPARE_EDGE = 1600
@@ -35,7 +36,9 @@ class VariantRender:
 
 def render_variants(page_rgb: np.ndarray, variants: list[FilterVariant]) -> list[VariantRender]:
     """Apply every variant to the same flattened page image."""
-    return [VariantRender(variant, apply_filter(page_rgb, variant.settings)) for variant in variants]
+    with worker_pool() as pool:
+        images = pool.map(lambda variant: apply_filter(page_rgb, variant.settings), variants)
+        return [VariantRender(variant, rgb) for variant, rgb in zip(variants, images, strict=True)]
 
 
 def render_page_variants(page: ScanPage, variants: list[FilterVariant], edge: int = COMPARE_EDGE) -> list[VariantRender]:

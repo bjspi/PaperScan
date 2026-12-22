@@ -13,26 +13,43 @@ paths are listed before the prompt, in order.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from types import ModuleType
 from typing import Any
-
-try:
-    import openai
-except ImportError:  # optional extra "openai"; the CLI backends need no package
-    openai = None  # type: ignore[assignment]
 
 from paperscan.platform_tools import Tool, find_tool, require_tool, run_tool
 
 log = logging.getLogger(__name__)
+
+
+def _lazy_module(name: str) -> ModuleType | None:
+    """Return an installed module that is executed on first use, or None if it is not installed."""
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.find_spec(name)
+    if spec is None or spec.loader is None:
+        return None
+    spec.loader = importlib.util.LazyLoader(spec.loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+#: Optional extra "openai" (the CLI backends need no package). Loading it takes longer than the
+#: rest of the app together, so that waits until the first request.
+openai = _lazy_module("openai")
 
 #: Timeout for one request, in seconds (CLI agents can be slow to start).
 VISION_TIMEOUT = 600.0
@@ -132,7 +149,7 @@ def _ask_openai(prompt: str, images: Sequence[bytes], config: ProviderConfig) ->
         url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
         content.append({"type": "image_url", "image_url": {"url": url}})
     try:
-        response = openai.OpenAI(api_key=api_key, timeout=VISION_TIMEOUT).chat.completions.create(  # type: ignore[call-overload]
+        response = openai.OpenAI(api_key=api_key, timeout=VISION_TIMEOUT).chat.completions.create(
             model=config.openai_model,
             messages=[{"role": "user", "content": content}],
             response_format={"type": "json_object"},

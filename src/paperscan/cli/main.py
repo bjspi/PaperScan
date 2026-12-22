@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 
 import rich_click as click
 from rich.logging import RichHandler
+from rich.markup import escape
 from rich.table import Table
 
 from paperscan import __version__
@@ -39,6 +40,7 @@ from paperscan.imaging.filter_variants import (
 )
 from paperscan.imaging.filters import FilterMode, FilterSettings
 from paperscan.imaging.model_import import ModelImportError, import_model
+from paperscan.ocr.recognition import OcrError
 from paperscan.pipeline import (
     ExportCancelledError,
     ExportChoice,
@@ -253,7 +255,7 @@ def scan(store: SettingsStore, photos: tuple[Path, ...], **options: Any) -> None
         output.print_json(results)
         return
     for result in results:
-        output.success(f"{result.pages} page(s) → [accent]{result.pdf}[/accent]")
+        output.success(f"{result.pages} page(s) → [accent]{escape(str(result.pdf))}[/accent]")
 
 
 def _auto_filter(settings: AppSettings, first_photo: Path) -> AppSettings:
@@ -308,8 +310,10 @@ def _scan_document(paths: list[Path], settings: AppSettings, title: str | None, 
             pages = [open_page(path, settings) for path in paths]
         with output.stderr.status("[accent]Processing …[/accent]") as status:
             draft = prepare_export(pages, settings, progress=lambda message, _fraction: status.update(f"[accent]{message} …[/accent]"))
-    except (ToolMissingError, AnalysisError, ExportCancelledError, OSError) as exc:
+    except (ToolMissingError, OcrError, ExportCancelledError, OSError) as exc:
         _fail(str(exc))
+    if draft.analysis_error:  # scripts must not get a PDF without the title they asked for
+        _fail(draft.analysis_error)
     suggestion = suggested_choice(draft, settings.file_date_style)
     choice = choice_for(
         title=title or suggestion.title,

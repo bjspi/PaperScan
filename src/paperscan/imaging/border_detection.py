@@ -15,6 +15,7 @@ with ``paperscan model import``.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -89,6 +90,10 @@ def detect_page(rgb: np.ndarray, model_path: Path | None) -> Detection:
 # --- Neural model -------------------------------------------------------------------------------
 
 
+#: The shared interpreter handles one image at a time; photos are loaded in several threads.
+_interpreter_lock = threading.Lock()
+
+
 @lru_cache(maxsize=1)
 def _load_interpreter(model_path: Path) -> object:
     """Load and cache the TFLite interpreter."""
@@ -107,8 +112,8 @@ def detect_by_model(rgb: np.ndarray, model_path: Path) -> Detection | None:
     if not model_available(model_path):
         return None
     try:
-        interpreter = _load_interpreter(model_path)
-        corners, confidence = _run_model(interpreter, rgb)
+        with _interpreter_lock:
+            corners, confidence = _run_model(_load_interpreter(model_path), rgb)
     except (RuntimeError, ValueError, OSError, KeyError) as exc:  # KeyError: a model with other output names
         log.warning("Border model failed: %s", exc)
         return None

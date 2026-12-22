@@ -25,8 +25,10 @@ from paperscan.analysis.variant_rating import VariantRating
 from paperscan.comparison import VariantRender
 from paperscan.gui.image_view import ImageView
 from paperscan.gui.images import to_pixmap
+from paperscan.gui.window_size import resize_within_screen
 from paperscan.imaging.filter_variants import FilterVariant
 
+INITIAL_SIZE = QSize(1400, 900)
 TILE_ICON = QSize(150, 200)
 GRID_COLUMNS = 4
 BEST_MARK = "★ "
@@ -48,7 +50,7 @@ class CompareDialog(QDialog):
         """Show placeholders for ``variants`` until :meth:`show_renders` delivers the images."""
         super().__init__(parent)
         self.setWindowTitle("Compare filters")
-        self.resize(1400, 900)
+        resize_within_screen(self, INITIAL_SIZE)
         self._variants = variants
         self._renders: list[VariantRender] = []
         self._ai_available = ai_available
@@ -150,7 +152,7 @@ class CompareDialog(QDialog):
         self._ask_ai.clicked.connect(self._request_rating)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
-        self._apply = QPushButton("Apply to document")
+        self._apply = QPushButton("Apply to all pages")
         self._apply.setObjectName("primary")
         self._apply.setEnabled(False)
         self._apply.clicked.connect(self.accept)

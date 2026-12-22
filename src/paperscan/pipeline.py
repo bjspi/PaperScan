@@ -4,8 +4,8 @@ The export runs in two phases so the GUI can let the user review the AI's
 suggestion before anything is written:
 
 1. :func:`prepare_export` renders every page (crop, rotate, resize, filter),
-   encodes it with jpegli, runs OCR and the optional AI analysis, and returns an
-   :class:`ExportDraft`.
+   encodes it with jpegli and runs OCR (several pages at a time), then asks the
+   optional AI, and returns an :class:`ExportDraft`.
 2. :func:`write_export` applies the confirmed title and date and writes the PDF.
 
 The CLI simply runs both phases back to back.
@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from concurrent.futures import CancelledError, Future, wait
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from paperscan.analysis.document_analysis import AnalysisRequest, DocumentAnalysis, analyze_document
-from paperscan.analysis.vision import PROVIDER_LABELS
+from paperscan.analysis.vision import PROVIDER_LABELS, AnalysisError
 from paperscan.capture.photo_files import capture_time, load_photo
 from paperscan.export.jpeg_encoding import encode_jpeg
 from paperscan.export.naming import FALLBACK_TITLE, FileDateStyle, clean_pdf_name, pdf_file_name, unique_path
@@ -33,7 +33,9 @@ from paperscan.imaging.border_detection import Detection, detect_page
 from paperscan.imaging.filters import FilterSettings, apply_filter
 from paperscan.imaging.geometry import Quad, Rotation, limit_long_edge, rotate, warp_perspective
 from paperscan.ocr.recognition import OcrPage, recognize
+from paperscan.platform_tools import ToolMissingError
 from paperscan.settings import AppSettings
+from paperscan.workers import worker_pool
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +117,8 @@ class ExportDraft:
     capture_date: date
     #: Small page images kept for a later AI request from the review dialog.
     ai_images: tuple[bytes, ...] = ()
+    #: Why the configured AI gave no answer ("" = it did, or none is configured); the pages are fine.
+    analysis_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -155,8 +159,6 @@ class _Progress:
         ``work`` (an AI request of half a minute) cannot be interrupted, so it runs in a helper
         thread; after a cancel it finishes there and its result is discarded.
         """
-        if self._cancel is None:
-            return work()
         result: Future[T] = Future()
 
         def run() -> None:
@@ -166,47 +168,28 @@ class _Progress:
                 result.set_exception(exc)
 
         threading.Thread(target=run, name="paperscan-analysis", daemon=True).start()
-        while not wait([result], timeout=CANCEL_POLL_SECONDS).done:
+        return self.result_of(result)
+
+    def result_of[T](self, future: Future[T]) -> T:
+        """Return the result of ``future``, or raise :class:`ExportCancelledError` as soon as the user cancels."""
+        while not wait([future], timeout=CANCEL_POLL_SECONDS).done:
             self.check_cancelled()
-        return result.result()
+        return future.result()
+
+
+@dataclass(frozen=True)
+class _PreparedPage:
+    """One finished page and its small image for the AI."""
+
+    pdf_page: PdfPage
+    ai_image: bytes
 
 
 def prepare_export(
     pages: list[ScanPage], settings: AppSettings, progress: ProgressCallback | None = None, cancel: threading.Event | None = None
 ) -> ExportDraft:
     """Render, encode and OCR every page, then ask the AI (if configured) for title and date."""
-    if not pages:
-        raise ValueError("No pages to export")
-    tracker = _Progress(progress, cancel, total_steps=len(pages) * 2 + 1)
-    pdf_pages: list[PdfPage] = []
-    ai_images: list[bytes] = []
-    for number, page in enumerate(pages, start=1):
-        tracker.step(f"Rendering page {number}/{len(pages)}")
-        rendered = render_page(load_photo(page.source), page.edit, settings.max_edge or None)
-        jpeg = encode_jpeg(rendered, settings.jpeg)
-        ai_images.append(ai_image(rendered, settings))
-        tracker.step(
-            f"Recognising text with Tesseract (page {number}/{len(pages)})" if settings.ocr.enabled else f"Page {number}/{len(pages)} ready"
-        )
-        ocr = recognize(rendered, settings.ocr.languages, settings.ocr.tesseract_path) if settings.ocr.enabled else None
-        log.info(
-            "Page %d/%d: %dx%d px, %d KB JPEG, %s",
-            number,
-            len(pages),
-            rendered.shape[1],
-            rendered.shape[0],
-            len(jpeg) // 1024,
-            f"{len(ocr.lines)} OCR lines" if ocr else "no OCR",
-        )
-        pdf_pages.append(PdfPage(jpeg=jpeg, width=rendered.shape[1], height=rendered.shape[0], ocr=ocr))
-    capture_date = min(page.captured_at for page in pages).date()
-    tracker.step(_analysis_step(settings))
-    analysis = tracker.wait_for(lambda: _analyse(pdf_pages, ai_images, capture_date, settings))
-    tracker.check_cancelled()
-    pages_out = tuple(_apply_corrections(pdf_pages, analysis))
-    if progress is not None:
-        progress("Ready for review", 1.0)
-    return ExportDraft(pages=pages_out, analysis=analysis, capture_date=capture_date, ai_images=tuple(ai_images))
+    return prepare_documents([pages], settings, progress, cancel)[0]
 
 
 def prepare_documents(
@@ -215,11 +198,73 @@ def prepare_documents(
     progress: ProgressCallback | None = None,
     cancel: threading.Event | None = None,
 ) -> list[ExportDraft]:
-    """Prepare several documents one after another (see :func:`prepare_export`); progress spans all of them."""
-    return [
-        prepare_export(pages, settings, _document_progress(progress, number, len(documents)), cancel)
-        for number, pages in enumerate(documents, start=1)
-    ]
+    """Prepare several documents (see :func:`prepare_export`); progress spans all of them.
+
+    The pages of all documents share one pool, so many short documents are as fast as one long one.
+    """
+    if not all(documents):
+        raise ValueError("No pages to export")
+    with worker_pool() as pool:
+        prepared = [_start_pages(pages, settings, pool) for pages in documents]
+        return [
+            _finish_document(pages, futures, settings, _document_progress(progress, number, len(documents)), cancel)
+            for number, (pages, futures) in enumerate(zip(documents, prepared, strict=True), start=1)
+        ]
+
+
+def _start_pages(pages: list[ScanPage], settings: AppSettings, pool: ThreadPoolExecutor) -> list[Future[_PreparedPage]]:
+    """Queue the pages of one document."""
+    return [pool.submit(_prepare_page, page, settings) for page in pages]
+
+
+def _prepare_page(page: ScanPage, settings: AppSettings) -> _PreparedPage:
+    """Render, encode and OCR one page (runs in the pool)."""
+    rendered = render_page(load_photo(page.source), page.edit, settings.max_edge or None)
+    height, width = rendered.shape[:2]
+    jpeg = encode_jpeg(rendered, settings.jpeg)
+    ocr = recognize(rendered, settings.ocr.languages, settings.ocr.tesseract_path) if settings.ocr.enabled else None
+    lines = f"{len(ocr.lines)} OCR lines" if ocr else "no OCR"
+    log.info("Prepared %s: %dx%d px, %d KB JPEG, %s", page.source.name, width, height, len(jpeg) // 1024, lines)
+    return _PreparedPage(PdfPage(jpeg=jpeg, width=width, height=height, ocr=ocr), ai_image(rendered, settings))
+
+
+def _finish_document(
+    pages: list[ScanPage],
+    futures: list[Future[_PreparedPage]],
+    settings: AppSettings,
+    progress: ProgressCallback | None,
+    cancel: threading.Event | None,
+) -> ExportDraft:
+    """Collect the prepared pages of one document in order, then ask the AI about them.
+
+    A failing AI does not cost the user the finished pages: the draft then carries the reason.
+    """
+    tracker = _Progress(progress, cancel, total_steps=len(pages) + 1)
+    work = "Rendering and reading text" if settings.ocr.enabled else "Rendering"
+    prepared: list[_PreparedPage] = []
+    for number, future in enumerate(futures, start=1):
+        tracker.step(f"{work} (page {number}/{len(pages)})")
+        prepared.append(tracker.result_of(future))
+    pdf_pages = [page.pdf_page for page in prepared]
+    ai_images = [page.ai_image for page in prepared]
+    capture_date = min(page.captured_at for page in pages).date()
+    tracker.step(_analysis_step(settings))
+    analysis_error = ""
+    try:
+        analysis = tracker.wait_for(lambda: _analyse(pdf_pages, ai_images, capture_date, settings))
+    except (AnalysisError, ToolMissingError) as exc:
+        log.warning("The AI gave no answer: %s", exc)
+        analysis, analysis_error = DocumentAnalysis(title="", document_date=capture_date), str(exc)
+    tracker.check_cancelled()
+    if progress is not None:
+        progress("Ready for review", 1.0)
+    return ExportDraft(
+        pages=tuple(_apply_corrections(pdf_pages, analysis)),
+        analysis=analysis,
+        capture_date=capture_date,
+        ai_images=tuple(ai_images),
+        analysis_error=analysis_error,
+    )
 
 
 def _document_progress(progress: ProgressCallback | None, number: int, total: int) -> ProgressCallback | None:
@@ -237,7 +282,7 @@ def _document_progress(progress: ProgressCallback | None, number: int, total: in
 def reanalyse(draft: ExportDraft, settings: AppSettings) -> ExportDraft:
     """Ask the configured AI again for an already prepared document (e.g. from the review dialog)."""
     analysis = _analyse(list(draft.pages), list(draft.ai_images), draft.capture_date, settings)
-    return replace(draft, pages=tuple(_apply_corrections(list(draft.pages), analysis)), analysis=analysis)
+    return replace(draft, pages=tuple(_apply_corrections(list(draft.pages), analysis)), analysis=analysis, analysis_error="")
 
 
 def write_export(draft: ExportDraft, choice: ExportChoice, output_dir: Path) -> Path:

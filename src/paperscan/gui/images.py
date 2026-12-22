@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPixmap
 
 
 def to_qimage(rgb: np.ndarray) -> QImage:
@@ -17,6 +17,13 @@ def to_qimage(rgb: np.ndarray) -> QImage:
 def to_pixmap(rgb: np.ndarray) -> QPixmap:
     """Return a QPixmap of an RGB uint8 array (main thread only)."""
     return QPixmap.fromImage(to_qimage(rgb))
+
+
+def photo_icon(pixmap: QPixmap) -> QIcon:
+    """Return a list icon that keeps its colours when selected (Qt would tint it blue)."""
+    icon = QIcon(pixmap)
+    icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon
 
 
 def image_to_pixmap(image: QImage) -> QPixmap:

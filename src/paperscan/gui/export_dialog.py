@@ -33,8 +33,10 @@ from PySide6.QtWidgets import (
 
 from paperscan.analysis.vision import PROVIDER_LABELS, AnalysisProvider
 from paperscan.export.naming import MAX_FILE_NAME_LENGTH, FileDateStyle, pdf_file_name
+from paperscan.gui.images import photo_icon
 from paperscan.gui.setting_rows import Card
 from paperscan.gui.toggle_switch import ToggleSwitch
+from paperscan.gui.window_size import resize_within_screen
 from paperscan.pipeline import ExportChoice
 
 ASK_AGAIN_TEXT = "✨  Ask again"
@@ -56,18 +58,22 @@ class DocumentReview:
         page_count: Number of pages, shown in the document list.
         preview_jpeg: Small JPEG of the first page for the document list.
         analysed_by: Backend that already produced ``suggestion`` while processing, if any.
+        analysis_error: Why the AI gave no suggestion while processing, if it was asked in vain.
     """
 
     suggestion: ExportChoice
     page_count: int
     preview_jpeg: bytes = b""
     analysed_by: AnalysisProvider | None = None
+    analysis_error: str = ""
 
 
-def _ai_hint(providers: list[AnalysisProvider], analysed_by: AnalysisProvider | None) -> str:
+def _ai_hint(providers: list[AnalysisProvider], review: DocumentReview) -> str:
     """Return the AI card's explanation for the current situation."""
-    if analysed_by is not None:
-        return f"✓ Suggested by {PROVIDER_LABELS.get(analysed_by, 'the AI')} while processing. Ask again for a new suggestion."
+    if review.analysis_error:
+        return f"The AI gave no suggestion: {review.analysis_error}\nThe pages are ready: ask again, or enter the title yourself."
+    if review.analysed_by is not None:
+        return f"✓ Suggested by {PROVIDER_LABELS.get(review.analysed_by, 'the AI')} while processing. Ask again for a new suggestion."
     if providers:
         return "Let a vision model read the pages and suggest title, date and summary."
     return NO_AI_HINT
@@ -92,11 +98,12 @@ class DocumentForm(QWidget):
         super().__init__(parent)
         self._style = style
         self._keywords = review.suggestion.keywords
-        self._file_name_edited = False
+        suggestion = review.suggestion
+        self._file_name_edited = suggestion.file_name != pdf_file_name(suggestion.title, suggestion.document_date, style)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
-        layout.addWidget(self._build_ai_card(providers, preferred, review.analysed_by))
+        layout.addWidget(self._build_ai_card(providers, preferred, review))
         layout.addWidget(self._build_form(review.suggestion))
         layout.addStretch(1)
 
@@ -109,6 +116,11 @@ class DocumentForm(QWidget):
             summary=self._summary.toPlainText().strip(),
             keywords=self._keywords,
         )
+
+    def focus_title(self) -> None:
+        """Let the user type the title right away."""
+        self._title.setFocus()
+        self._title.selectAll()
 
     def apply_suggestion(self, suggestion: ExportChoice) -> None:
         """Fill in the AI's answer (the file name only if the user has not edited it)."""
@@ -128,7 +140,7 @@ class DocumentForm(QWidget):
 
     # --- Construction ---------------------------------------------------------------------------
 
-    def _build_ai_card(self, providers: list[AnalysisProvider], preferred: AnalysisProvider, analysed_by: AnalysisProvider | None) -> Card:
+    def _build_ai_card(self, providers: list[AnalysisProvider], preferred: AnalysisProvider, review: DocumentReview) -> Card:
         """Build the provider choice and the button that asks the AI for title, date and summary."""
         self._provider = QComboBox()
         for provider in providers:
@@ -137,8 +149,9 @@ class DocumentForm(QWidget):
         self._ask_ai = QPushButton("✨  Ask AI")
         self._ask_ai.setObjectName("primary")
         self._ask_ai.clicked.connect(self._request_ai)
-        self._ai_status = QLabel(_ai_hint(providers, analysed_by))
-        if analysed_by is not None:
+        self._ai_status = QLabel(_ai_hint(providers, review))
+        self._ai_status.setTextFormat(Qt.TextFormat.PlainText)
+        if review.analysed_by is not None:
             self._ask_ai.setText(ASK_AGAIN_TEXT)
         self._ai_status.setObjectName("rowDescription")
         self._ai_status.setWordWrap(True)
@@ -150,6 +163,7 @@ class DocumentForm(QWidget):
         controls.addWidget(self._provider)
         controls.addWidget(self._ask_ai)
         body = QWidget()
+        body.setObjectName("settingRow")  # transparent, so the card keeps its rounded border
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(16, 12, 16, 12)
         body_layout.addLayout(controls)
@@ -234,7 +248,7 @@ class ExportDialog(QDialog):
         super().__init__(parent)
         count = len(documents)
         self.setWindowTitle("Save PDF" if count == 1 else f"Save {count} PDFs")
-        self.resize(SINGLE_SIZE if count == 1 else BATCH_SIZE)
+        resize_within_screen(self, SINGLE_SIZE if count == 1 else BATCH_SIZE)
         self._forms = [DocumentForm(review, style=style, providers=providers, preferred=preferred) for review in documents]
         for index, form in enumerate(self._forms):
             form.ai_requested.connect(lambda provider, index=index: self.ai_requested.emit(index, provider))
@@ -250,6 +264,7 @@ class ExportDialog(QDialog):
         self._delete_from_phone.setVisible(phone_photo_count > 0)
         layout.addWidget(self._delete_from_phone)
         layout.addLayout(self._build_buttons(count))
+        self._forms[0].focus_title()
 
     # --- Public API -----------------------------------------------------------------------------
 
@@ -325,6 +340,9 @@ class ExportDialog(QDialog):
         save.setObjectName("primary")
         save.setDefault(True)
         save.clicked.connect(self.accept)
+        # Without a folder the PDF would land wherever the app was started.
+        save.setEnabled(bool(self._folder.text().strip()))
+        self._folder.textChanged.connect(lambda text: save.setEnabled(bool(text.strip())))
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(cancel)
@@ -342,7 +360,7 @@ def _document_icon(jpeg: bytes) -> QIcon:
     """Return the first-page preview as a list icon (empty if there is none)."""
     pixmap = QPixmap()
     pixmap.loadFromData(jpeg)
-    return QIcon(pixmap)
+    return photo_icon(pixmap)
 
 
 def _label(item: QListWidgetItem, number: int, title: str, page_count: int) -> None:

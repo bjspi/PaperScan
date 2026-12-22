@@ -99,7 +99,7 @@ flowchart LR
 
 * **Main window**
   * Header bar (app icon and name) with icons: *From phone*, *Add photos*, *Add folder*,
-    *Compare filters*; *New document* and *Settings* set apart on the right.
+    *Compare filters*, *Undo*; *New document* and *Settings* set apart on the right.
   * Left: page strip with thumbnails and document headers, drag & drop to reorder, right-click menu
     (page actions, new document starting with this page, join with previous, split at pauses);
     each document sits on its own tinted area.
@@ -153,6 +153,7 @@ paperscan doctor
 | 14 | Wi-Fi fallback for the phone (Wireless debugging, pairing, search dialog that retries) | done (0.2.0) |
 | 15 | Several documents from one import: split in the page strip, one save dialog for all PDFs | done (0.2.1) |
 | 16 | Review of the whole history by a second reviewer; confirmed everyday problems fixed (phone deletion and import, downloads, Unicode text layer, unsaved pages, background saving) | done (0.3.0) |
+| 17 | Everyday review: undo, drafts kept after a failed AI or save, drag & drop everywhere, dark icons, pages processed in parallel | done |
 
 ## 8. Risks and open points
 

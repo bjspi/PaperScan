@@ -14,6 +14,7 @@ from paperscan.gui.tasks import start_task
 from paperscan.gui.theme import set_style_state
 from paperscan.imaging.border_detection import model_available
 from paperscan.imaging.model_import import import_model
+from paperscan.ocr.recognition import missing_languages
 from paperscan.platform_tools import Tool, find_tool
 from paperscan.settings import AppSettings
 from paperscan.tool_setup import INSTALLABLE_TOOLS, SetupMethod, install, install_tesseract_languages, setup_plan
@@ -29,6 +30,8 @@ TOOL_TEXTS: dict[Tool, tuple[str, str]] = {
 STATUS_READY = "Installed"
 STATUS_MISSING = "Missing"
 STATUS_OPTIONAL = "Not found"
+INSTALL_TEXT = "Install"
+ADD_LANGUAGES_TEXT = "Add languages"
 #: Style property that colours the status pill (see theme).
 BADGE_STATE = "badge"
 
@@ -45,7 +48,8 @@ class _ToolRow:
 class SetupPanel(QWidget):
     """Shows which tools are available and installs missing ones in the background."""
 
-    model_imported = Signal(Path)
+    #: A tool, language or model was installed.
+    tools_changed = Signal()
 
     def __init__(self, settings_provider: Callable[[], AppSettings], parent: QWidget | None = None) -> None:
         """Build the rows; ``settings_provider`` returns the current (possibly unsaved) settings."""
@@ -91,9 +95,21 @@ class SetupPanel(QWidget):
             row.path.set_full_text(str(path) if path else plan.description)
             if row.button is not None:
                 row.button.setVisible(path is None and plan.method is not SetupMethod.MANUAL)
+        self._show_missing_languages()
         model_path = self._settings().model_path
         _set_badge(self._model_badge, ready=model_available(model_path), missing_text=STATUS_MISSING)
         self._model_path.set_full_text(str(model_path) if model_path else "")
+
+    def _show_missing_languages(self) -> None:
+        """Offer the language data when Tesseract itself is there but cannot read the chosen languages."""
+        row, tesseract = self._rows[Tool.TESSERACT], self._find(Tool.TESSERACT)
+        missing = missing_languages(self._settings().ocr.languages, tesseract) if tesseract else []
+        if missing:
+            row.path.set_full_text(f"Language data missing: {', '.join(missing)}")
+            _set_badge(row.badge, ready=False, missing_text=STATUS_MISSING)
+        if row.button is not None:
+            row.button.setText(ADD_LANGUAGES_TEXT if missing else INSTALL_TEXT)
+            row.button.setVisible(row.button.isVisibleTo(self) or bool(missing))
 
     def _tool_row(self, tool: Tool) -> QWidget:
         """Return the row of one tool and remember its widgets."""
@@ -103,7 +119,7 @@ class SetupPanel(QWidget):
         path.setObjectName("rowDescription")
         button = None
         if tool in INSTALLABLE_TOOLS:
-            button = QPushButton("Install")
+            button = QPushButton(INSTALL_TEXT)
             button.clicked.connect(lambda: self._install(tool))
         self._rows[tool] = _ToolRow(badge, path, button)
         return setting_row(title, description, _controls(badge, button), path)
@@ -113,11 +129,12 @@ class SetupPanel(QWidget):
         return find_tool(tool, self._settings().tool_path(tool))
 
     def _install(self, tool: Tool) -> None:
-        """Install ``tool`` (and Tesseract's languages) in the background."""
+        """Install ``tool`` if it is missing, and Tesseract's languages, in the background."""
+        installed = self._find(tool)
         languages = self._settings().ocr.languages
 
         def work(progress: Callable[[str, float], None]) -> Path:
-            path = install(tool, progress)
+            path = installed or install(tool, progress)
             if tool is Tool.TESSERACT:
                 install_tesseract_languages(languages, progress)
             return path
@@ -129,6 +146,7 @@ class SetupPanel(QWidget):
         """Report success."""
         self._set_busy(False)
         self._progress.setText(f"Installed: {path}")
+        self.tools_changed.emit()
 
     def _failed(self, error: Exception) -> None:
         """Report a failed installation."""
@@ -156,7 +174,7 @@ class SetupPanel(QWidget):
             QMessageBox.warning(self, "Import failed", str(exc))
             return
         self.refresh()
-        self.model_imported.emit(target)
+        self.tools_changed.emit()
 
 
 def _controls(badge: QLabel, button: QPushButton | None) -> QWidget:

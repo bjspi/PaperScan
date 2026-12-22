@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -9,6 +11,8 @@ import pymupdf
 import pytest
 
 from paperscan import pipeline
+from paperscan.analysis.vision import AnalysisError
+from paperscan.capture.photo_files import collect_photos
 from paperscan.export.naming import FileDateStyle
 from paperscan.imaging.filters import FilterMode, FilterSettings
 from paperscan.pipeline import ExportCancelledError, open_page, prepare_documents, prepare_export, suggested_choice, write_export
@@ -61,3 +65,26 @@ def test_session_shared_and_page_filters(document_photo_file: Path, offline_sett
     session.set_filter(1, FilterSettings(mode=FilterMode.PHOTO), only_this_page=True)
     session.set_filter(0, FilterSettings(mode=FilterMode.BLACK_WHITE), only_this_page=False)
     assert [entry.page.edit.filter.mode for entry in session.pages] == [FilterMode.BLACK_WHITE, FilterMode.PHOTO, FilterMode.BLACK_WHITE]
+
+
+def test_failing_ai_keeps_the_finished_pages(
+    document_photo_file: Path, offline_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def offline(*_args):
+        raise AnalysisError("no network")
+
+    monkeypatch.setattr(pipeline, "analyze_document", offline)
+    draft = prepare_export([open_page(document_photo_file, offline_settings)], offline_settings)
+    assert len(draft.pages) == 1
+    assert draft.analysis_error == "no network"
+    assert suggested_choice(draft, FileDateStyle.DOTS).title == "Scan"
+
+
+def test_picked_files_and_folders_are_sorted_by_capture_time(document_photo_file: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "more"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("not a photo")
+    for name, taken in (("b.jpg", 200), ("a.jpg", 100)):
+        shutil.copyfile(document_photo_file, folder / name)
+        os.utime(folder / name, (taken, taken))
+    assert [path.name for path in collect_photos([document_photo_file, folder])] == ["a.jpg", "b.jpg", "photo.jpg"]

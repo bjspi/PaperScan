@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.resources import files
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
@@ -9,11 +11,15 @@ from PySide6.QtWidgets import QApplication, QWidget
 from paperscan.gui.toggle_switch import ToggleSwitch
 from paperscan.settings import ColorTheme
 
+#: Arrow of dropdowns; its gray is readable in both themes.
+DROPDOWN_ARROW = files("paperscan.gui") / "resources" / "chevron_down.svg"
+
 LIGHT: dict[str, str] = {
     "bg": "#f3f5f8",
     "panel": "#ffffff",
     "panel2": "#f1f4f8",
     "text": "#1f2329",
+    "icon": "#3a4049",
     "heading": "#15191e",
     "muted": "#6b727c",
     "border": "#e3e7ed",
@@ -46,6 +52,7 @@ DARK: dict[str, str] = {
     "panel": "#25282d",
     "panel2": "#2c3036",
     "text": "#e6e8eb",
+    "icon": "#c9ced6",
     "heading": "#f2f4f7",
     "muted": "#9aa1ab",
     "border": "#33373e",
@@ -124,6 +131,7 @@ QLineEdit:focus, QSpinBox:focus, QDateEdit:focus, QComboBox:focus, QPlainTextEdi
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled { color: %(muted)s; background: %(panel2)s; }
 QComboBox { padding-right: 26px; }
 QComboBox::drop-down, QDateEdit::drop-down { border: none; width: 26px; }
+QComboBox::down-arrow, QDateEdit::down-arrow { image: url("%(arrow)s"); width: 12px; height: 12px; }
 QComboBox QAbstractItemView {
     background: %(panel)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 8px; padding: 4px; outline: 0;
     selection-background-color: %(selection)s; selection-color: %(text)s;
@@ -201,7 +209,7 @@ def resolve_dark(theme: str) -> bool:
 def apply_theme(widget: QWidget, theme: str) -> None:
     """Style ``widget`` and its children, including switches; dialogs inherit it through the application."""
     colors = palette(resolve_dark(theme))
-    stylesheet = _QSS % colors
+    stylesheet = _QSS % {**colors, "arrow": str(DROPDOWN_ARROW).replace("\\", "/")}
     application = QApplication.instance()
     if isinstance(application, QApplication):
         application.setStyleSheet(stylesheet)
